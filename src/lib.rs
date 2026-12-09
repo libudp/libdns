@@ -52,5 +52,5 @@ pub mod dns {
     pub use crate::entities::record_type::RecordType;
     pub use crate::entities::response_code::ResponseCode;
     pub use crate::utils::address::{is_unsafe, to_arpa};
-    pub use crate::utils::misc_util::is_valid_hostname;
+    pub use crate::utils::misc_util::{is_valid_hostname, to_ascii_hostname};
 }
