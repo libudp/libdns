@@ -1,0 +1,222 @@
+/*
+ * Copyright 2026 Ada Morgan, John Regan and the libdns contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use crate::hooks::origin_provider::{DefaultOriginProvider, OriginOrder, OriginProvider};
+use crate::origin_manager::OriginManager;
+use crate::requests::requester::Requester;
+use crate::requests::socket_client::SocketClient;
+use crate::utils::buffer::check;
+use crate::utils::cache::address_cache_view::AddressCacheView;
+use crate::utils::cache::global_cache_view::GlobalCacheView;
+use crate::utils::config::client_config::SessionConfig;
+use crate::utils::config::client_config::SocketConfig;
+use crate::utils::config::lookup_config::LookupConfig;
+use crate::utils::lookups::lookup_policy::LookupPolicy;
+use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_QUERY_COUNT: usize = 16;
+
+struct SessionSettings {
+    default_timeout: Option<Duration>,
+    lookup_policy: Option<LookupPolicy>,
+    deep_lookup_enabled: bool,
+    max_query_count: usize,
+}
+
+impl Default for SessionSettings {
+    fn default() -> Self {
+        Self {
+            default_timeout: None,
+            lookup_policy: None,
+            deep_lookup_enabled: true,
+            max_query_count: MAX_QUERY_COUNT,
+        }
+    }
+}
+
+#[derive(Default)]
+struct HookSettings {
+    origin_provider: Option<Arc<dyn OriginProvider>>,
+    origin_order: Option<OriginOrder>,
+}
+
+/// Used to create new [`OriginManager`] instances.
+pub struct DefaultOriginManagerBuilder {
+    lookup_config: Option<LookupConfig>,
+    event_pool: Option<ScheduledThreadPoolExecutor>,
+    socket: SocketConfig,
+    session: SessionSettings,
+    hooks: HookSettings,
+}
+
+impl Default for DefaultOriginManagerBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DefaultOriginManagerBuilder {
+    /// Creates a [`DefaultOriginManagerBuilder`] with recommended default settings.
+    ///
+    /// Note that these defaults can potentially change in the future.
+    pub fn new() -> Self {
+        Self {
+            lookup_config: None,
+            event_pool: None,
+            socket: SocketConfig::default(),
+            session: SessionSettings::default(),
+            hooks: HookSettings::default(),
+        }
+    }
+
+    /// Sets the [`LookupConfig`] that should be used for the origins.
+    ///
+    /// Default: [`LookupConfig::system`]
+    pub fn set_lookup_config(mut self, config: LookupConfig) -> Self {
+        self.lookup_config = Some(config);
+        self
+    }
+
+    /// Default timeout to apply to every query.
+    ///
+    /// If the query doesn't get a response within the specified timeout it will fail. This will use no timeout if
+    /// set to [`Duration::ZERO`].
+    ///
+    /// Default: 5 seconds
+    pub fn set_default_timeout(mut self, timeout: Duration) -> Self {
+        self.session.default_timeout = Some(timeout);
+        self
+    }
+
+    /// Configure the lookup policy.
+    ///
+    /// This will decide which IP versions are resolved and which one is preferred.
+    ///
+    /// Default: [`LookupPolicy::detect`]
+    pub fn set_lookup_policy(mut self, policy: LookupPolicy) -> Self {
+        self.session.lookup_policy = Some(policy);
+        self
+    }
+
+    /// Sets the RD bit of the queries. Default: `true`
+    pub fn set_deep_lookup_enabled(mut self, enable: bool) -> Self {
+        self.session.deep_lookup_enabled = enable;
+        self
+    }
+
+    /// Sets the maximum amount of queries that a single lookup may send (16 by default).
+    pub fn set_max_query_count(mut self, query_count: usize) -> Self {
+        self.session.max_query_count = query_count;
+        self
+    }
+
+    /// The maximum size, in bytes, of the buffer used for reading responses.
+    ///
+    /// Default: `4096`
+    pub fn set_max_buffer_size(mut self, max_buffer_size: u16) -> Self {
+        self.socket.max_buffer_size = max_buffer_size;
+        self
+    }
+
+    /// Sets the [`ScheduledThreadPoolExecutor`] that should be used for the sockets and the callbacks.
+    ///
+    /// The pool will not be shutdown automatically when the [`OriginManager`] is shutdown.
+    ///
+    /// Default: [`ScheduledThreadPoolExecutor`] with one shard, which is shutdown with the [`OriginManager`]
+    pub fn set_event_pool(mut self, pool: ScheduledThreadPoolExecutor) -> Self {
+        self.event_pool = Some(pool);
+        self
+    }
+
+    /// Sets the [`OriginProvider`] that should be used to decide which origins are asked.
+    ///
+    /// Default: [`DefaultOriginProvider`] with the origins of the [`LookupConfig`]
+    pub fn set_origin_provider(mut self, provider: Arc<dyn OriginProvider>) -> Self {
+        self.hooks.origin_provider = Some(provider);
+        self
+    }
+
+    /// Configure the order in which the origins are asked.
+    ///
+    /// Default: [`OriginOrder::Sequential`]
+    pub fn set_origin_order(mut self, order: OriginOrder) -> Self {
+        self.hooks.origin_order = Some(order);
+        self
+    }
+
+    /// Builds a new [`OriginManager`] instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a setting is not valid or the sockets could not be bound.
+    pub fn build(mut self) -> io::Result<OriginManager> {
+        if self.socket.max_buffer_size == 0 {
+            return Err(check("Max buffer size may not be negative or zero"));
+        }
+        let lookup = self
+            .lookup_config
+            .take()
+            .unwrap_or_else(LookupConfig::system);
+        let policy = self
+            .session
+            .lookup_policy
+            .unwrap_or_else(LookupPolicy::detect);
+        let (address_cache, cname_cache) = Self::create_caches()?;
+        let origin_provider = self.create_origin_provider(&lookup);
+        let session_config = self.create_session_config(policy);
+
+        let client =
+            SocketClient::new(session_config, self.socket.clone(), self.event_pool.take())?;
+        let requester = Requester::new(
+            client.clone(),
+            address_cache,
+            origin_provider,
+            cname_cache,
+            Arc::new(()),
+        );
+        Ok(OriginManager::new(client, requester))
+    }
+
+    fn create_caches() -> io::Result<(Arc<AddressCacheView>, Arc<GlobalCacheView>)> {
+        let (min, max) = (Duration::ZERO, Duration::MAX);
+        let address_cache = Arc::new(AddressCacheView::new(min, max, Duration::ZERO)?);
+        let cname_cache = Arc::new(GlobalCacheView::new(min, max)?);
+        Ok((address_cache, cname_cache))
+    }
+
+    fn create_origin_provider(&mut self, lookup: &LookupConfig) -> Arc<dyn OriginProvider> {
+        self.hooks.origin_provider.take().unwrap_or_else(|| {
+            let provider = DefaultOriginProvider::new(lookup);
+            Arc::new(match self.hooks.origin_order {
+                Some(order) => provider.set_order(order),
+                None => provider,
+            })
+        })
+    }
+
+    fn create_session_config(&self, policy: LookupPolicy) -> SessionConfig {
+        SessionConfig {
+            default_timeout: Some(self.session.default_timeout.unwrap_or(DEFAULT_TIMEOUT)),
+            deep_lookup_enabled: self.session.deep_lookup_enabled,
+            lookup_policy: policy,
+            max_query_count: Some(self.session.max_query_count),
+        }
+    }
+}

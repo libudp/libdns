@@ -127,6 +127,19 @@ fn decode0(reader: &mut Reader<'_>) -> io::Result<String> {
     ))
 }
 
+pub(crate) fn normalize(name: &str) -> String {
+    name.strip_suffix('.').unwrap_or(name).to_lowercase()
+}
+
+pub(crate) fn is_subdomain(name: &str, domain: &str) -> bool {
+    let (name, domain) = (normalize(name), normalize(domain));
+    domain.is_empty()
+        || name == domain
+        || name
+            .strip_suffix(&domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
 pub(crate) fn qualified(name: &str) -> String {
     let name = name.to_lowercase();
     if name.ends_with('.') {
@@ -224,6 +237,23 @@ mod tests {
             for bytes in wire {
                 assert!(decoded(bytes).is_err(), "{bytes:?}");
             }
+        }
+    }
+
+    #[test]
+    fn subdomains() {
+        let cases = [
+            ("example.com.", "example.com.", true),
+            ("www.example.com.", "example.com.", true),
+            ("WWW.Example.com", "example.com.", true),
+            ("badexample.com.", "example.com.", false),
+            ("example.org.", "example.com.", false),
+            ("com.", "example.com.", false),
+            ("www.example.com.", ".", true),
+            (".", ".", true),
+        ];
+        for (name, zone, expected) in cases {
+            assert_eq!(expected, is_subdomain(name, zone), "{name} {zone}");
         }
     }
 }

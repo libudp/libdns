@@ -1,0 +1,426 @@
+/*
+ * Copyright 2026 Ada Morgan, John Regan and the libdns contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use bytes::BytesMut;
+use libudp::requests::sockactions::SocketAction;
+use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
+use libudp_dns::dns::{ClassCode, Message, Question, RData, Record, RecordType, ResponseCode};
+use libudp_dns::{
+    DefaultOriginManagerBuilder, LookupConfig, LookupPolicy, OriginManager, OriginOrder,
+};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
+
+struct Server {
+    address: SocketAddr,
+    queries: Arc<AtomicUsize>,
+}
+
+impl Server {
+    fn start(handler: impl Fn(&Message) -> Option<Message> + Send + 'static) -> Self {
+        let queries = Arc::new(AtomicUsize::new(0));
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = udp.local_addr().unwrap();
+
+        let counter = queries.clone();
+        thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok((length, client)) = udp.recv_from(&mut buffer) {
+                counter.fetch_add(1, Ordering::SeqCst);
+                if let Some(response) = handler(&read_query(&buffer[..length])) {
+                    let mut reply = BytesMut::new();
+                    response.encode(&mut reply).unwrap();
+                    udp.send_to(&reply, client).unwrap();
+                }
+            }
+        });
+        Self { address, queries }
+    }
+
+    fn queries(&self) -> usize {
+        self.queries.load(Ordering::SeqCst)
+    }
+}
+
+fn read_query(bytes: &[u8]) -> Message {
+    let mut bytes = bytes.to_vec();
+    bytes[2] |= 0x80;
+    Message::decode(&bytes, false).unwrap()
+}
+
+fn response(query: &Message) -> Message {
+    Message {
+        xid: query.xid,
+        response: true,
+        questions: query.questions.clone(),
+        ..Message::default()
+    }
+}
+
+fn record(name: &str, rdata: RData, rrtype: RecordType) -> Record {
+    Record {
+        name: name.to_owned(),
+        rrtype,
+        rrclass: ClassCode::IN,
+        ttl: 60,
+        rdata,
+    }
+}
+
+fn a(name: &str, address: Ipv4Addr) -> Record {
+    record(name, RData::A(address), RecordType::A)
+}
+
+fn answer(table: &'static [(&'static str, Ipv4Addr)]) -> impl Fn(&Message) -> Option<Message> {
+    move |query| {
+        let mut message = response(query);
+        let question = &query.questions[0];
+        if question.rrtype == RecordType::A {
+            for (name, address) in table {
+                if question.name.eq_ignore_ascii_case(name) {
+                    message.answers.push(a(name, *address));
+                }
+            }
+        }
+        Some(message)
+    }
+}
+
+fn builder(server: &Server) -> DefaultOriginManagerBuilder {
+    let config = LookupConfig {
+        origins: vec![server.address],
+    };
+    DefaultOriginManagerBuilder::new()
+        .set_lookup_config(config)
+        .set_lookup_policy(LookupPolicy::of(LookupPolicy::IPV4).unwrap())
+        .set_default_timeout(Duration::from_secs(5))
+}
+
+fn ip(address: &str) -> IpAddr {
+    address.parse().unwrap()
+}
+
+const EXAMPLE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
+
+fn question(name: &str, rrtype: RecordType) -> Question {
+    Question {
+        name: name.to_owned(),
+        rrtype,
+        rrclass: ClassCode::IN,
+    }
+}
+
+#[test]
+fn retrieves_and_caches() -> io::Result<()> {
+    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let manager = builder(&server).build()?;
+
+    assert_eq!(
+        manager.retrieve_by_name("example.com").complete()?,
+        IpAddr::V4(EXAMPLE)
+    );
+    assert_eq!(
+        manager.retrieve_by_name("EXAMPLE.com.").complete()?,
+        IpAddr::V4(EXAMPLE)
+    );
+
+    assert_eq!(server.queries(), 1);
+    assert_eq!(manager.address_cache().len(), 1);
+    manager.shutdown_now();
+    Ok(())
+}
+
+#[test]
+fn additional_records_skip_cache() -> io::Result<()> {
+    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let manager = builder(&server).build()?;
+    let additional_records = [Record::opt(1232, 0, 0, 0, Vec::new())];
+
+    manager
+        .retrieve_by_name_with("example.com", &additional_records)
+        .complete()?;
+    manager
+        .retrieve_by_name_with("example.com", &additional_records)
+        .complete()?;
+
+    assert_eq!(server.queries(), 2);
+    assert!(manager.address_cache().is_empty());
+    manager.shutdown_now();
+    Ok(())
+}
+
+#[test]
+fn literal_hosts() -> io::Result<()> {
+    let server = Server::start(answer(&[]));
+    let manager = builder(&server).build()?;
+
+    assert_eq!(
+        manager.retrieve_by_name("192.0.2.1").complete()?,
+        ip("192.0.2.1")
+    );
+    assert_eq!(manager.retrieve_by_name("").complete()?, ip("127.0.0.1"));
+    assert_eq!(server.queries(), 0);
+    manager.shutdown_now();
+    Ok(())
+}
+
+#[test]
+fn missing_host() {
+    let server = Server::start(|query| {
+        let mut message = response(query);
+        message.rcode = ResponseCode::NXDOMAIN;
+        message.authoritative = true;
+        message.authority = vec![record(
+            "example.com.",
+            RData::Soa {
+                mname: "ns.example.com.".to_owned(),
+                rname: "root.example.com.".to_owned(),
+                serial: 1,
+                refresh: 1,
+                retry: 1,
+                expire: 1,
+                min: 30,
+            },
+            RecordType::SOA,
+        )];
+        Some(message)
+    });
+    let manager = builder(&server).build().unwrap();
+
+    let error = manager
+        .retrieve_by_name("missing.example.com")
+        .complete()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(server.queries(), 1);
+    manager.shutdown_now();
+}
+
+#[test]
+fn silent_server() {
+    let server = Server::start(|_| None);
+    let manager = builder(&server)
+        .set_default_timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+
+    let error = manager
+        .retrieve_by_name("example.com")
+        .complete()
+        .unwrap_err();
+
+    assert_ne!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(manager.address_cache().is_empty());
+    manager.shutdown_now();
+}
+
+#[test]
+fn records() {
+    let mx = record(
+        "example.com.",
+        RData::Mx {
+            preference: 10,
+            exchange: "mail.example.com.".to_owned(),
+        },
+        RecordType::MX,
+    );
+    let answer = mx.clone();
+    let server = Server::start(move |query| {
+        let mut message = response(query);
+        message.answers = vec![answer.clone()];
+        Some(message)
+    });
+    let manager = builder(&server).build().unwrap();
+
+    let records = manager
+        .retrieve_records(&question("example.com", RecordType::MX))
+        .complete()
+        .unwrap();
+
+    assert_eq!(records, [mx]);
+    manager.shutdown_now();
+}
+
+#[test]
+fn safe_only() -> io::Result<()> {
+    static TABLE: [(&str, Ipv4Addr); 2] = [
+        ("public.example.", Ipv4Addr::new(8, 8, 8, 8)),
+        ("private.example.", Ipv4Addr::new(10, 0, 0, 1)),
+    ];
+    let server = Server::start(answer(&TABLE));
+    let manager = builder(&server).build()?;
+
+    assert_eq!(
+        manager.retrieve_safe_by_name("public.example").complete()?,
+        Some(ip("8.8.8.8"))
+    );
+    assert_eq!(
+        manager
+            .retrieve_safe_by_name("private.example")
+            .complete()?,
+        None
+    );
+    assert_eq!(
+        manager
+            .retrieve_safe_by_name("unknown.example")
+            .complete()?,
+        None
+    );
+    manager.shutdown_now();
+    Ok(())
+}
+
+#[test]
+fn truncated() {
+    let server = Server::start(|query| {
+        let mut message = response(query);
+        message.truncated = true;
+        Some(message)
+    });
+    let manager = builder(&server).build().unwrap();
+
+    assert!(manager.retrieve_by_name("example.com").complete().is_err());
+    assert_eq!(server.queries(), 1);
+    manager.shutdown_now();
+}
+
+#[test]
+fn event_pool() {
+    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let pool = ScheduledThreadPoolExecutor::new(2, 64).unwrap();
+    let manager = builder(&server)
+        .set_event_pool(pool.clone())
+        .build()
+        .unwrap();
+
+    assert_eq!(manager.event_pool().shards_total(), 2);
+    assert_eq!(
+        manager.retrieve_by_name("example.com").complete().unwrap(),
+        IpAddr::V4(EXAMPLE)
+    );
+    manager.shutdown_now();
+
+    let (sender, done) = std::sync::mpsc::channel();
+    pool.provide()
+        .execute(move || sender.send(()).unwrap())
+        .unwrap();
+    assert!(done.recv_timeout(Duration::from_secs(5)).is_ok());
+}
+
+#[test]
+fn builder_settings() {
+    let server = Server::start(answer(&[]));
+    let manager = builder(&server)
+        .set_default_timeout(Duration::from_secs(3))
+        .set_max_query_count(4)
+        .set_max_buffer_size(1232)
+        .set_deep_lookup_enabled(false)
+        .build()
+        .unwrap();
+
+    assert_eq!(manager.default_timeout(), Some(Duration::from_secs(3)));
+    assert_eq!(manager.max_query_count(), Some(4));
+    assert_eq!(manager.max_buffer_size(), 1232);
+    assert!(!manager.is_deep_lookup_enabled());
+    assert_eq!(
+        manager.lookup_policy(),
+        LookupPolicy::of(LookupPolicy::IPV4).unwrap()
+    );
+    manager.shutdown_now();
+}
+
+#[test]
+fn config_defaults() {
+    let server = Server::start(answer(&[]));
+    let config = LookupConfig {
+        origins: vec![server.address],
+    };
+    let manager = DefaultOriginManagerBuilder::new()
+        .set_lookup_config(config)
+        .build()
+        .unwrap();
+
+    assert_eq!(manager.default_timeout(), Some(Duration::from_secs(5)));
+    assert_eq!(manager.max_query_count(), Some(16));
+    assert_eq!(manager.max_buffer_size(), 4096);
+    assert_eq!(manager.origins()[0].socket_addr(), Some(server.address));
+    manager.shutdown_now();
+}
+
+#[test]
+fn shuffles_system_origins() {
+    let origins: Vec<SocketAddr> = (1..=20u8)
+        .map(|last| SocketAddr::from(([192, 0, 2, last], 53)))
+        .collect();
+    let manager = DefaultOriginManagerBuilder::new()
+        .set_lookup_config(LookupConfig {
+            origins: origins.clone(),
+        })
+        .set_origin_order(OriginOrder::Shuffled)
+        .build()
+        .unwrap();
+    let ordered = || -> Vec<Option<SocketAddr>> {
+        manager
+            .origins()
+            .iter()
+            .map(|origin| origin.socket_addr())
+            .collect()
+    };
+    let expected: Vec<Option<SocketAddr>> = origins.iter().copied().map(Some).collect();
+    assert!((0..20).any(|_| ordered() != expected));
+    let mut sorted = ordered();
+    sorted.sort();
+    assert_eq!(sorted, expected);
+    manager.shutdown_now();
+}
+
+#[test]
+fn zero_timeout() {
+    let server = Server::start(answer(&[]));
+    let manager = builder(&server)
+        .set_default_timeout(Duration::ZERO)
+        .build()
+        .unwrap();
+    assert_eq!(manager.default_timeout(), None);
+    manager.shutdown_now();
+}
+
+#[test]
+fn bad_settings() {
+    let server = Server::start(answer(&[]));
+
+    let zero = builder(&server).set_max_buffer_size(0).build();
+    assert_eq!(
+        zero.err().map(|error| error.kind()),
+        Some(io::ErrorKind::InvalidInput)
+    );
+}
+
+#[test]
+fn closing() {
+    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let manager: OriginManager = builder(&server).build().unwrap();
+    manager.retrieve_by_name("example.com").complete().unwrap();
+    assert!(!manager.address_cache().is_empty());
+
+    manager.shutdown_now();
+
+    assert!(manager.address_cache().is_empty());
+}

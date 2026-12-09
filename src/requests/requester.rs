@@ -1,0 +1,110 @@
+/*
+ * Copyright 2026 Ada Morgan, John Regan and the libdns contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use crate::entities::message::Question;
+use crate::entities::record::Record;
+use crate::hooks::listener_proxy::ListenerProxy;
+use crate::hooks::origin_provider::OriginProvider;
+use crate::hooks::work::Chain;
+use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
+use crate::interactions::request::{Channel, Client, Request};
+use crate::utils::cache::address_cache_view::AddressCacheView;
+use crate::utils::cache::global_cache_view::GlobalCacheView;
+use libudp::utils::concurrent::CompletableFuture;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+pub(crate) struct Requester {
+    client: Arc<dyn Client>,
+    address_cache: Arc<AddressCacheView>,
+    origin_provider: Arc<dyn OriginProvider>,
+    cname_cache: Arc<GlobalCacheView>,
+    listener_proxy: Arc<dyn ListenerProxy>,
+}
+
+mod addresses;
+
+impl Requester {
+    pub(crate) fn new(
+        client: Arc<dyn Client>,
+        address_cache: Arc<AddressCacheView>,
+        origin_provider: Arc<dyn OriginProvider>,
+        cname_cache: Arc<GlobalCacheView>,
+        listener_proxy: Arc<dyn ListenerProxy>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            client,
+            address_cache,
+            origin_provider,
+            cname_cache,
+            listener_proxy,
+        })
+    }
+
+    pub(crate) fn listener_proxy(&self) -> &Arc<dyn ListenerProxy> {
+        &self.listener_proxy
+    }
+
+    pub(crate) fn client(&self) -> &Arc<dyn Client> {
+        &self.client
+    }
+
+    pub(crate) fn address_cache(&self) -> &AddressCacheView {
+        &self.address_cache
+    }
+
+    pub(crate) fn origin_provider(&self) -> &Arc<dyn OriginProvider> {
+        &self.origin_provider
+    }
+
+    pub(crate) fn cname_cache(&self) -> &GlobalCacheView {
+        &self.cname_cache
+    }
+
+    fn release_when_done<T: Send + 'static>(
+        &self,
+        promise: &CompletableFuture<T>,
+        channel: &Arc<dyn Channel>,
+    ) {
+        let (client, channel) = (Arc::clone(&self.client), Arc::clone(channel));
+        promise.when_complete(move |_| client.release(&channel));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request_on(
+        self: &Arc<Self>,
+        channel: &Arc<dyn Channel>,
+        address: SocketAddr,
+        question: Question,
+        additional_records: Vec<Record>,
+        promise: CompletableFuture<InteractionCallbackResponse>,
+        listener: Chain,
+    ) {
+        Request::new(
+            Arc::clone(&self.client),
+            Arc::clone(channel),
+            address,
+            question,
+            additional_records,
+            promise,
+            listener,
+        )
+        .execute();
+    }
+}
+
+#[cfg(test)]
+mod tests;
