@@ -344,6 +344,25 @@ fn plain_query() -> io::Result<()> {
 }
 
 #[test]
+fn proxy() {
+    let silent = Server::start(false, |_, _| None);
+    let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
+    let manager = builder(&silent)
+        .set_proxy(vec![server.address])
+        .build()
+        .unwrap();
+
+    manager
+        .request_default(&question("example.com.", RecordType::A))
+        .complete()
+        .unwrap();
+
+    assert_eq!(silent.queries(), 0);
+    assert_eq!(server.queries(), 1);
+    manager.shutdown_now();
+}
+
+#[test]
 fn safe_only() -> io::Result<()> {
     static TABLE: [(&str, Ipv4Addr); 2] = [
         ("public.example.", Ipv4Addr::new(8, 8, 8, 8)),

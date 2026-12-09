@@ -37,7 +37,8 @@ settings for the sockets, the caches, the lookups and the hooks it wants to use:
   record is sent
 * `set_event_pool`, `set_element_provider` and `set_origin_provider` - Choose the thread pool of the sockets, the source
   of the hosts, and the source of the name servers
-* `add_connection_listener` - Choose the listeners that follow every query
+* `add_connection_listener` and `set_proxy` - Choose the listeners that follow every query, and the servers every query
+  is sent to
 
 Here are some possible use-cases:
 
