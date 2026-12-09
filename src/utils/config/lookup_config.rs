@@ -17,6 +17,7 @@
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::Path;
+use std::time::Duration;
 use std::{env, fs, io};
 
 pub(crate) const DNS_PORT: u16 = 53;
@@ -30,6 +31,12 @@ pub struct LookupConfig {
     pub search: Vec<String>,
     /// The number of dots which must appear in a name before an initial absolute query will be made (`ndots`).
     pub ndots: u32,
+    /// The amount of time to wait for a response from a name server (`timeout`).
+    pub timeout: Duration,
+    /// The number of times a query is sent to the name servers before giving up (`attempts`).
+    pub attempts: u32,
+    /// Whether the name servers are used in turn instead of always starting with the first one (`rotate`).
+    pub rotate: bool,
 }
 
 impl Default for LookupConfig {
@@ -38,6 +45,9 @@ impl Default for LookupConfig {
             origins: Vec::new(),
             search: Vec::new(),
             ndots: 1,
+            timeout: Duration::from_secs(5),
+            attempts: 2,
+            rotate: false,
         }
     }
 }
@@ -101,9 +111,18 @@ impl LookupConfig {
 
     fn apply_options<'a>(&mut self, options: impl IntoIterator<Item = &'a str>) {
         for option in options {
-            if let Some(("ndots", value)) = option.split_once(':') {
-                if let Ok(value) = value.parse() {
-                    self.ndots = value;
+            if option == "rotate" {
+                self.rotate = true;
+            } else if let Some((key, value)) = option.split_once(':') {
+                let value = match value.parse::<u32>() {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                match key {
+                    "ndots" => self.ndots = value,
+                    "timeout" => self.timeout = Duration::from_secs(u64::from(value)),
+                    "attempts" => self.attempts = value,
+                    _ => {}
                 }
             }
         }
@@ -299,6 +318,9 @@ options attempts:4 rotate edns0 timeout:soon
     fn reads_every_options_line() {
         let config = LookupConfig::parse(FILE);
         assert_eq!(config.ndots, 2);
+        assert_eq!(config.timeout, Duration::from_secs(3));
+        assert_eq!(config.attempts, 4);
+        assert!(config.rotate);
         assert_eq!(config.search, ["lan.example"]);
     }
 
@@ -306,7 +328,10 @@ options attempts:4 rotate edns0 timeout:soon
     fn defaults() {
         let config = LookupConfig::parse("# nothing\n");
         assert_eq!(config, LookupConfig::default());
-        assert_eq!(config.ndots, 1);
+        assert_eq!(
+            (config.ndots, config.timeout, config.attempts, config.rotate),
+            (1, Duration::from_secs(5), 2, false)
+        );
         assert!(config.origins.is_empty() && config.search.is_empty());
     }
 
@@ -335,8 +360,8 @@ options attempts:4 rotate edns0 timeout:soon
 
     #[test]
     fn res_options() {
-        let mut config = LookupConfig::parse("options ndots:2\n");
+        let mut config = LookupConfig::parse("options ndots:2 attempts:3\n");
         config.apply_options("ndots:5 rotate".split_whitespace());
-        assert_eq!(config.ndots, 5);
+        assert_eq!((config.ndots, config.attempts, config.rotate), (5, 3, true));
     }
 }

@@ -37,7 +37,6 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUERY_COUNT: usize = 16;
 
 struct SessionSettings {
@@ -114,7 +113,7 @@ impl DefaultOriginManagerBuilder {
         }
     }
 
-    /// Sets the [`LookupConfig`] that should be used for the origins and the search domains.
+    /// Sets the [`LookupConfig`] that should be used for the origins, the search domains and the timeout.
     ///
     /// Default: [`LookupConfig::system`]
     pub fn set_lookup_config(mut self, config: LookupConfig) -> Self {
@@ -170,7 +169,7 @@ impl DefaultOriginManagerBuilder {
     /// If the query doesn't get a response within the specified timeout it will fail. This will use no timeout if
     /// set to [`Duration::ZERO`].
     ///
-    /// Default: 5 seconds
+    /// Default: the timeout of the [`LookupConfig`]
     pub fn set_default_timeout(mut self, timeout: Duration) -> Self {
         self.session.default_timeout = Some(timeout);
         self
@@ -261,7 +260,8 @@ impl DefaultOriginManagerBuilder {
 
     /// Configure the order in which the origins are asked.
     ///
-    /// Default: [`OriginOrder::Sequential`]
+    /// Default: [`OriginOrder::Rotational`] if the [`LookupConfig`] has the `rotate` option, otherwise
+    /// [`OriginOrder::Sequential`]
     pub fn set_origin_order(mut self, order: OriginOrder) -> Self {
         self.hooks.origin_order = Some(order);
         self
@@ -391,7 +391,7 @@ impl DefaultOriginManagerBuilder {
         policy: LookupPolicy,
     ) -> SessionConfig {
         SessionConfig {
-            default_timeout: Some(self.session.default_timeout.unwrap_or(DEFAULT_TIMEOUT)),
+            default_timeout: Some(self.session.default_timeout.unwrap_or(lookup.timeout)),
             deep_lookup_enabled: self.session.deep_lookup_enabled,
             lookup_policy: policy,
             search: self.session.search.take().unwrap_or(lookup.search),

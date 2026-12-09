@@ -513,13 +513,15 @@ fn config_defaults() {
         origins: vec![server.address],
         search: vec!["lan".to_owned()],
         ndots: 2,
+        timeout: Duration::from_secs(7),
+        ..LookupConfig::default()
     };
     let manager = DefaultOriginManagerBuilder::new()
         .set_lookup_config(config)
         .build()
         .unwrap();
 
-    assert_eq!(manager.default_timeout(), Some(Duration::from_secs(5)));
+    assert_eq!(manager.default_timeout(), Some(Duration::from_secs(7)));
     assert_eq!(manager.search(), ["lan"]);
     assert_eq!(manager.ndots(), 2);
     assert_eq!(manager.max_query_count(), Some(16));
