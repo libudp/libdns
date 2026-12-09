@@ -134,7 +134,7 @@ impl Combiner {
                 (_, Some(new)) => state.cause = Some(new),
             }
             state.pending -= 1;
-            state.pending == 0
+            state.pending == 0 || end.priority
         };
         if finished {
             self.done.complete(());
@@ -146,6 +146,7 @@ pub(super) struct ConnectionData {
     pub(super) records: Vec<Record>,
     pub(super) cause: Option<Failure>,
     pub(super) failure_age: Duration,
+    pub(super) priority: bool,
 }
 
 impl ConnectionData {

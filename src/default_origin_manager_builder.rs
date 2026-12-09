@@ -45,6 +45,7 @@ struct SessionSettings {
     lookup_policy: Option<LookupPolicy>,
     search: Option<Vec<String>>,
     ndots: Option<u32>,
+    early_enabled: bool,
     deep_lookup_enabled: bool,
     max_query_count: usize,
 }
@@ -56,6 +57,7 @@ impl Default for SessionSettings {
             lookup_policy: None,
             search: None,
             ndots: None,
+            early_enabled: false,
             deep_lookup_enabled: true,
             max_query_count: MAX_QUERY_COUNT,
         }
@@ -173,6 +175,15 @@ impl DefaultOriginManagerBuilder {
     /// Default: [`LookupPolicy::detect`]
     pub fn set_lookup_policy(mut self, policy: LookupPolicy) -> Self {
         self.session.lookup_policy = Some(policy);
+        self
+    }
+
+    /// Sets whether or not a lookup should complete as soon as the addresses of the preferred IP version are found,
+    /// without waiting for the other one.
+    ///
+    /// Default: `false`
+    pub fn set_early_enabled(mut self, enable: bool) -> Self {
+        self.session.early_enabled = enable;
         self
     }
 
@@ -374,6 +385,7 @@ impl DefaultOriginManagerBuilder {
             search: self.session.search.take().unwrap_or(lookup.search),
             ndots: self.session.ndots.unwrap_or(lookup.ndots),
             max_query_count: Some(self.session.max_query_count),
+            early_enabled: self.session.early_enabled,
         }
     }
 }
