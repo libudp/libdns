@@ -20,6 +20,7 @@ use crate::entities::message::Question;
 use crate::entities::record::{RData, Record};
 use crate::entities::record_type::RecordType;
 use crate::requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
+use crate::utils::address::is_localhost;
 use crate::utils::buffer::check;
 use crate::utils::cache::address_cache_view::CacheNode;
 use crate::utils::lookups::lookup::{address_lookup, record_lookup};
@@ -163,7 +164,13 @@ impl Requester {
     }
 
     fn local_addresses(&self, name: &str) -> Vec<IpAddr> {
-        self.element_provider.elements_by_name(name, self.policy())
+        let policy = self.policy();
+        let addresses = self.element_provider.elements_by_name(name, policy);
+        if addresses.is_empty() && is_localhost(name) {
+            vec![policy.loopback()]
+        } else {
+            addresses
+        }
     }
 
     fn records(&self, question: &Question) -> Vec<Record> {

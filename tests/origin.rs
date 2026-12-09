@@ -226,6 +226,10 @@ fn known_hosts() -> io::Result<()> {
     );
     assert_eq!(manager.retrieve_by_name("").complete()?, ip("127.0.0.1"));
     assert_eq!(
+        manager.retrieve_by_name("localhost").complete()?,
+        ip("127.0.0.1")
+    );
+    assert_eq!(
         manager.retrieve_by_name("db.internal").complete()?,
         ip("10.0.0.5")
     );

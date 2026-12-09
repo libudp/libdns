@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::utils::name;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The name used for the reverse lookup of the provided address, in the `in-addr.arpa.` or `ip6.arpa.` domain.
@@ -71,9 +72,29 @@ fn is_unsafe_ipv6(address: Ipv6Addr) -> bool {
         || (groups[0] == 0x2001 && groups[1] == 0)
 }
 
+/// Whether the provided name is `localhost`, a name that ends with `.localhost` or, on Windows, the name of this
+/// computer.
+pub fn is_localhost(name: &str) -> bool {
+    let name = name::normalize(name);
+    name == "localhost" || name.ends_with(".localhost") || is_self(&name)
+}
+
+fn is_self(name: &str) -> bool {
+    cfg!(windows) && std::env::var("COMPUTERNAME").is_ok_and(|host| name::normalize(&host) == name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_localhost() {
+        assert!(is_localhost("localhost"));
+        assert!(is_localhost("LOCALHOST."));
+        assert!(is_localhost("app.localhost"));
+        assert!(!is_localhost("localhost.example.com"));
+        assert!(!is_localhost("example.com"));
+    }
 
     #[test]
     fn reverse_names() {
