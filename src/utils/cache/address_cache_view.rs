@@ -110,6 +110,20 @@ impl AddressCacheView {
         self.elements_by_name_at(name, additional_records, Instant::now())
     }
 
+    pub(crate) fn elements_by_name_with<R>(
+        &self,
+        name: &str,
+        additional_records: &[Record],
+        read: impl FnOnce(&[CacheNode]) -> R,
+    ) -> R {
+        if additional_records.is_empty() {
+            self.cache
+                .read(&name::normalize(name), Instant::now(), read)
+        } else {
+            read(&[])
+        }
+    }
+
     /// Removes all elements matching the given name and returns them.
     pub fn remove(&self, name: &str) -> Vec<CacheNode> {
         self.cache.remove(&name::normalize(name), Instant::now())

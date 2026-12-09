@@ -24,6 +24,7 @@ use crate::interactions::interaction_callback_response::InteractionCallbackRespo
 use crate::managers::connection_manager::{CLIENT_COOKIE_LENGTH, ConnectionManager};
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
+use bytes::Bytes;
 use libudp::utils::concurrent::{CompletableFuture, Outcome};
 use log::{debug, warn};
 use std::fmt;
@@ -92,7 +93,7 @@ pub(crate) struct Request {
     result: CompletableFuture<InteractionCallbackResponse>,
     listener: Chain,
     payload_size: Option<u16>,
-    cookie: Option<Vec<u8>>,
+    cookie: Option<Bytes>,
     is_retry: bool,
     id: OnceLock<u16>,
 }
@@ -197,10 +198,10 @@ impl Request {
             return;
         }
         if self.cookie.is_some() {
-            if let Some(received) = response.message().cookie() {
+            if let Some(received) = response.message().cookie_data() {
                 self.client
                     .manager()
-                    .set_cookie(self.address, received.to_vec());
+                    .set_cookie(self.address, received.clone());
             }
         }
         let refused = self.cookie.is_some() && response.message().rcode == ResponseCode::BADCOOKIE;
@@ -697,7 +698,7 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn cookie(&self) -> Vec<u8> {
-            self.client.manager.cookie(server())
+            self.client.manager.cookie(server()).to_vec()
         }
     }
 
@@ -924,7 +925,7 @@ pub(crate) mod tests {
             fixture
                 .client
                 .manager
-                .set_cookie(server(), with_cookie(&fixture));
+                .set_cookie(server(), with_cookie(&fixture).into());
             let second = Request::new(
                 fixture.client.clone(),
                 fixture.channel.clone(),

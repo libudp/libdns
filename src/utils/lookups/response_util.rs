@@ -19,7 +19,7 @@ use crate::entities::record::RData;
 use crate::errors::unknown_host_error::UnknownHostError;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::name::{self, is_subdomain, qualified};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
@@ -83,9 +83,9 @@ pub(crate) fn negative(name: &str, response: &Message) -> Option<Duration> {
 }
 
 pub(crate) fn leads_to(from: &str, to: &str, names: &HashMap<String, String>) -> bool {
-    let mut visited = HashSet::new();
     let mut value = from;
-    while visited.insert(value) {
+    // A chain without a cycle visits every name at most once, so more steps than names means a cycle.
+    for _ in 0..=names.len() {
         let next = match names.get(value) {
             Some(next) => next,
             None => return false,

@@ -45,7 +45,7 @@ struct QueryKey {
 impl QueryKey {
     fn of(question: &Question) -> Self {
         Self {
-            name: name::normalize(&question.name),
+            name: name::normalize(&question.name).into_owned(),
             rrtype: question.rrtype,
             rrclass: question.rrclass,
         }

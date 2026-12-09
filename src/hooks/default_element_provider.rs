@@ -85,7 +85,7 @@ impl DefaultElementProvider {
             let address = address.unwrap();
             for host in parts {
                 entries
-                    .entry(name::normalize(host))
+                    .entry(name::normalize(host).into_owned())
                     .or_default()
                     .push(address);
             }
@@ -105,7 +105,7 @@ impl ElementProvider for DefaultElementProvider {
     }
 
     fn elements_by_name(&self, name: &str, policy: LookupPolicy) -> Vec<IpAddr> {
-        let addresses = self.entries.get(&name::normalize(name));
+        let addresses = self.entries.get(name::normalize(name).as_ref());
         match addresses {
             Some(addresses) => policy.select(addresses.iter().copied()),
             None => Vec::new(),

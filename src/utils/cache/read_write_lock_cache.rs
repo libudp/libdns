@@ -68,10 +68,15 @@ impl<E: Clone> ReadWriteLockCache<E> {
     }
 
     pub(crate) fn get(&self, name: &str, now: Instant) -> Vec<E> {
+        self.read(name, now, <[E]>::to_vec)
+    }
+
+    /// Reads the entries of the given name under the lock, without copying them.
+    pub(crate) fn read<R>(&self, name: &str, now: Instant, read: impl FnOnce(&[E]) -> R) -> R {
         let state = self.read_lock();
         match state.names.get(name) {
-            Some(entries) if entries.expires > now => entries.list.clone(),
-            _ => Vec::new(),
+            Some(entries) if entries.expires > now => read(&entries.list),
+            _ => read(&[]),
         }
     }
 

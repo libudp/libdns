@@ -52,6 +52,9 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const BIND_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Large enough for a query with the OPT record and a cookie, so the buffer never grows.
+const QUERY_CAPACITY: usize = 512;
+
 pub(crate) struct SocketClient {
     manager: ConnectionManager,
     session_config: SessionConfig,
@@ -336,7 +339,7 @@ impl Channel for UdpChannel {
     }
 
     fn write(&self, address: SocketAddr, message: &Message) -> io::Result<()> {
-        let mut content = BytesMut::new();
+        let mut content = BytesMut::with_capacity(QUERY_CAPACITY);
         message.encode(&mut content)?;
         let recipient = if self.mapped {
             mapped(address)
@@ -420,7 +423,7 @@ impl Channel for TcpChannel {
     }
 
     fn write(&self, _address: SocketAddr, message: &Message) -> io::Result<()> {
-        let mut content = BytesMut::new();
+        let mut content = BytesMut::with_capacity(QUERY_CAPACITY);
         PacketBufferHandler::write(message, &mut content)?;
         self.channel.write(content)?;
         self.channel.flush()?;

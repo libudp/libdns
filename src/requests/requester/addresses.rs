@@ -202,46 +202,38 @@ impl Requester {
         name: &str,
         additional_records: &[Record],
     ) -> Option<io::Result<Vec<IpAddr>>> {
-        let cache = self.elements_by_name(name, additional_records);
-        if let Some(cause) = cache.first()?.error() {
-            return Some(Err(cause));
-        }
-        let mut found = Vec::new();
-        for node in &cache {
-            if let Some(address) = node.address() {
-                found.push(address);
-            }
-        }
-        let addresses = self.policy().select(found);
-        if addresses.is_empty() {
-            None
-        } else {
-            Some(Ok(addresses))
-        }
-    }
-
-    fn elements_by_name(&self, name: &str, additional_records: &[Record]) -> Vec<CacheNode> {
         let session = self.client.session_config();
-        let elements = self
-            .address_cache
-            .elements_by_name(name, additional_records);
-        if !elements.is_empty() || session.ndots == 0 || name.ends_with('.') {
-            return elements;
-        }
-        for scope in &session.search {
-            let cache = self
-                .address_cache
-                .elements_by_name(&format!("{name}.{scope}"), additional_records);
+        let mut found = self.cached_addresses(name, additional_records);
+        if found.is_none() && session.ndots != 0 && !name.ends_with('.') {
             // Only a positive cache entry lets us draw a conclusion about the bare hostname. A negative entry
             // just means that this specific search domain permutation does not exist, which must neither
             // short-circuit the remaining search domains nor the lookup of the bare hostname itself.
-            if let Some(node) = cache.first() {
-                if node.error().is_none() {
-                    return cache;
-                }
-            }
+            found = session.search.iter().find_map(|scope| {
+                self.cached_addresses(&format!("{name}.{scope}"), additional_records)
+                    .filter(Result::is_ok)
+            });
         }
-        elements
+        match found? {
+            Ok(addresses) if addresses.is_empty() => None,
+            found => Some(found),
+        }
+    }
+
+    // The addresses are selected while the cache is locked, so a hit copies nothing but the addresses.
+    fn cached_addresses(
+        &self,
+        name: &str,
+        additional_records: &[Record],
+    ) -> Option<io::Result<Vec<IpAddr>>> {
+        let policy = self.policy();
+        self.address_cache
+            .elements_by_name_with(name, additional_records, |nodes| {
+                let first = nodes.first()?;
+                Some(match first.error() {
+                    Some(cause) => Err(cause),
+                    None => Ok(policy.select(nodes.iter().filter_map(CacheNode::address))),
+                })
+            })
     }
 }
 
