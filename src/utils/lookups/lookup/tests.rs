@@ -565,6 +565,7 @@ mod servers {
 
         let error = action.complete().unwrap_err();
         assert!(has_cause(&error), "a timeout says nothing about the host");
+        assert!(setup.requester.cached("example.com", &[]).is_none());
     }
 
     #[test]
