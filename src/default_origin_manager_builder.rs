@@ -48,6 +48,7 @@ struct SessionSettings {
     early_enabled: bool,
     deep_lookup_enabled: bool,
     max_query_count: usize,
+    merge_limit: usize,
 }
 
 impl Default for SessionSettings {
@@ -60,6 +61,7 @@ impl Default for SessionSettings {
             early_enabled: false,
             deep_lookup_enabled: true,
             max_query_count: MAX_QUERY_COUNT,
+            merge_limit: 0,
         }
     }
 }
@@ -301,6 +303,17 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
+    /// Sets the maximum amount of pending queries that are kept to merge queries with the same question.
+    ///
+    /// A query whose question is already pending is not sent, it waits for the response of the pending one. Queries
+    /// with additional records are never merged.
+    ///
+    /// Default: `0`, queries are not merged
+    pub fn set_merge_limit(mut self, limit: usize) -> Self {
+        self.session.merge_limit = limit;
+        self
+    }
+
     /// Builds a new [`OriginManager`] instance.
     ///
     /// # Errors
@@ -408,6 +421,7 @@ impl DefaultOriginManagerBuilder {
             lookup_policy: policy,
             search: self.session.search.take().unwrap_or(lookup.search),
             ndots: self.session.ndots.unwrap_or(lookup.ndots),
+            merge_limit: self.session.merge_limit,
             max_query_count: Some(self.session.max_query_count),
             early_enabled: self.session.early_enabled,
         }

@@ -14,20 +14,51 @@
  * limitations under the License.
  */
 
+use crate::entities::class_code::ClassCode;
 use crate::entities::message::Question;
 use crate::entities::record::Record;
+use crate::entities::record_type::RecordType;
 use crate::hooks::element_provider::ElementProvider;
 use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::OriginProvider;
-use crate::hooks::work::{Chain, empty};
+use crate::hooks::work::{Chain, Work, WorkTask, empty};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::{Channel, Client, Request};
 use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::cache::origin_cache_view::OriginCacheView;
+use crate::utils::lock::lock;
+use crate::utils::name;
 use libudp::utils::concurrent::CompletableFuture;
+use std::collections::HashMap;
+use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct QueryKey {
+    name: String,
+    rrtype: RecordType,
+    rrclass: ClassCode,
+}
+
+impl QueryKey {
+    fn of(question: &Question) -> Self {
+        Self {
+            name: name::normalize(&question.name),
+            rrtype: question.rrtype,
+            rrclass: question.rrclass,
+        }
+    }
+}
+
+struct Waiter {
+    channel: Arc<dyn Channel>,
+    address: SocketAddr,
+    question: Question,
+    promise: CompletableFuture<InteractionCallbackResponse>,
+    listener: Chain,
+}
 
 pub(crate) struct Requester {
     client: Arc<dyn Client>,
@@ -37,6 +68,7 @@ pub(crate) struct Requester {
     origin_cache: Arc<OriginCacheView>,
     cname_cache: Arc<GlobalCacheView>,
     listener_proxy: Arc<dyn ListenerProxy>,
+    inflight: Mutex<HashMap<QueryKey, Vec<Waiter>>>,
 }
 
 mod addresses;
@@ -59,6 +91,7 @@ impl Requester {
             origin_cache,
             cname_cache,
             listener_proxy,
+            inflight: Mutex::new(HashMap::new()),
         })
     }
 
@@ -135,6 +168,108 @@ impl Requester {
         promise: CompletableFuture<InteractionCallbackResponse>,
         listener: Chain,
     ) {
+        let merge_limit = self.client.session_config().merge_limit;
+        if merge_limit > 0 && additional_records.is_empty() {
+            let key = QueryKey::of(&question);
+            let mut inflight = lock(&self.inflight);
+            if let Some(waiters) = inflight.get_mut(&key) {
+                // We have a query / response inflight, let's just cascade on it to reduce the network traffic.
+                waiters.push(Waiter {
+                    channel: Arc::clone(channel),
+                    address,
+                    question,
+                    promise,
+                    listener,
+                });
+                return;
+            }
+            if inflight.len() < merge_limit {
+                inflight.insert(key.clone(), Vec::new());
+                drop(inflight);
+                let merged = self.merge(key, promise);
+                self.execute(
+                    channel,
+                    address,
+                    question,
+                    additional_records,
+                    merged,
+                    listener,
+                );
+                return;
+            }
+        }
+        self.execute(
+            channel,
+            address,
+            question,
+            additional_records,
+            promise,
+            listener,
+        );
+    }
+
+    fn merge(
+        self: &Arc<Self>,
+        key: QueryKey,
+        promise: CompletableFuture<InteractionCallbackResponse>,
+    ) -> CompletableFuture<InteractionCallbackResponse> {
+        let inflight = CompletableFuture::new();
+        let (this, outcome) = (Arc::clone(self), inflight.clone());
+        inflight.when_complete(move |_| this.handle_merge(&key, &outcome, &promise));
+        inflight
+    }
+
+    fn handle_merge(
+        &self,
+        key: &QueryKey,
+        inflight: &CompletableFuture<InteractionCallbackResponse>,
+        promise: &CompletableFuture<InteractionCallbackResponse>,
+    ) {
+        let waiters = lock(&self.inflight).remove(key).unwrap_or_default();
+        match inflight.get() {
+            Ok(response) => {
+                for waiter in waiters {
+                    WorkTask::new(waiter.listener.clone()).on_success();
+                    waiter.promise.complete(response.clone());
+                }
+                promise.complete(response);
+            }
+            Err(error) => {
+                let timed_out = error.kind() == io::ErrorKind::TimedOut;
+                promise.complete_exceptionally(copy(&error));
+                for waiter in waiters {
+                    if timed_out {
+                        self.execute_waiter(waiter);
+                    } else {
+                        WorkTask::new(waiter.listener.clone()).on_failure(&error);
+                        waiter.promise.complete_exceptionally(copy(&error));
+                    }
+                }
+            }
+        }
+    }
+
+    fn execute_waiter(&self, waiter: Waiter) {
+        self.execute(
+            &waiter.channel,
+            waiter.address,
+            waiter.question,
+            Vec::new(),
+            waiter.promise,
+            waiter.listener,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute(
+        &self,
+        channel: &Arc<dyn Channel>,
+        address: SocketAddr,
+        question: Question,
+        additional_records: Vec<Record>,
+        promise: CompletableFuture<InteractionCallbackResponse>,
+        listener: Chain,
+    ) {
         Request::new(
             Arc::clone(&self.client),
             Arc::clone(channel),
@@ -146,6 +281,10 @@ impl Requester {
         )
         .execute();
     }
+}
+
+fn copy(error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), error.to_string())
 }
 
 #[cfg(test)]

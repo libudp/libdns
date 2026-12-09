@@ -15,9 +15,8 @@
  */
 
 use super::*;
-use crate::entities::class_code::ClassCode;
-use crate::entities::record_type::RecordType;
 use crate::errors::unknown_host_error::UnknownHostError;
+use crate::hooks::connection_listener::ConnectionListener;
 use crate::hooks::origin_provider::DefaultOriginProvider;
 use crate::interactions::request::Transport;
 use crate::interactions::request::tests::{Fixture, response};
@@ -26,8 +25,6 @@ use crate::utils::config::lookup_config::LookupConfig;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use crate::utils::testing::ip;
 use libudp::requests::sockactions::SocketAction;
-use std::collections::HashMap;
-use std::io;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -97,6 +94,67 @@ fn released(fixture: &Fixture) -> usize {
         .client
         .released
         .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn merging() -> (Fixture, Arc<Requester>) {
+    let fixture = Fixture::configured(|session, _| {
+        session.merge_limit = 2;
+        session.default_timeout = Some(Duration::from_secs(1));
+    });
+    let requester = requester(&fixture, Hosts::default(), &cache());
+    (fixture, requester)
+}
+
+fn answer(fixture: &Fixture, name: &str) {
+    let id = fixture
+        .channel
+        .written()
+        .iter()
+        .rev()
+        .find(|message| message.questions[0].name == name)
+        .unwrap()
+        .xid;
+    fixture
+        .client
+        .manager
+        .request(server(), id)
+        .unwrap()
+        .handle_response(response(id, name), Transport::Udp);
+}
+
+struct Recorder(Arc<Mutex<Vec<&'static str>>>);
+
+impl ConnectionListener for Recorder {
+    fn on_request(&self, _: &mut dyn Work, _: SocketAddr, _: Result<(), &io::Error>) {
+        self.0.lock().unwrap().push("request");
+    }
+
+    fn on_success(&self, _: &mut dyn Work) {
+        self.0.lock().unwrap().push("success");
+    }
+
+    fn on_failure(&self, _: &mut dyn Work, _: &io::Error) {
+        self.0.lock().unwrap().push("failure");
+    }
+}
+
+fn watch(
+    requester: &Arc<Requester>,
+    log: &Arc<Mutex<Vec<&'static str>>>,
+) -> CompletableFuture<InteractionCallbackResponse> {
+    let promise = CompletableFuture::new();
+    let channel = requester.client().channel().unwrap();
+    requester.request_on(
+        &channel,
+        server(),
+        question("example.com."),
+        Vec::new(),
+        promise.clone(),
+        Arc::from(vec![
+            Arc::new(Recorder(Arc::clone(log))) as Arc<dyn ConnectionListener>
+        ]),
+    );
+    promise
 }
 
 mod hosts {
@@ -381,5 +439,142 @@ mod queries {
             .unwrap()
             .handle_response(response(id, "example.com."), Transport::Udp);
         assert_eq!(result.get().unwrap().message().xid, id);
+    }
+}
+
+mod merging {
+    use super::*;
+
+    #[test]
+    fn merge_once() {
+        let (fixture, requester) = merging();
+        let first = requester.request(server(), question("example.com."), Vec::new());
+        let second = requester.request(server(), question("EXAMPLE.com"), Vec::new());
+        assert_eq!(fixture.channel.written().len(), 1);
+
+        answer(&fixture, "example.com.");
+
+        let id = fixture.channel.written()[0].xid;
+        assert_eq!(first.get().unwrap().message().xid, id);
+        assert_eq!(second.get().unwrap().message().xid, id);
+        requester.request(server(), question("example.com."), Vec::new());
+        assert_eq!(fixture.channel.written().len(), 2);
+    }
+
+    #[test]
+    fn waiter_success() {
+        let (fixture, requester) = merging();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        watch(&requester, &log);
+        let waiting = watch(&requester, &log);
+        assert_eq!(*log.lock().unwrap(), ["request"]);
+
+        answer(&fixture, "example.com.");
+
+        waiting.get().unwrap();
+        assert_eq!(*log.lock().unwrap(), ["request", "success"]);
+    }
+
+    #[test]
+    fn waiter_failure() {
+        let (fixture, requester) = merging();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        watch(&requester, &log);
+        let waiting = watch(&requester, &log);
+
+        let id = fixture.channel.written()[0].xid;
+        let request = fixture.client.manager.request(server(), id).unwrap();
+        request.on_failure("failed", Some(io::Error::other("broken")));
+
+        assert!(waiting.get().is_err());
+        assert_eq!(*log.lock().unwrap(), ["request", "failure"]);
+    }
+
+    #[test]
+    fn no_merge() {
+        let (fixture, requester) = merging();
+        requester.request(server(), question("example.com."), Vec::new());
+        requester.request(
+            server(),
+            Question {
+                rrtype: RecordType::AAAA,
+                ..question("example.com.")
+            },
+            Vec::new(),
+        );
+        requester.request(server(), question("example.net."), Vec::new());
+        requester.request(
+            server(),
+            question("example.com."),
+            vec![Record::opt(1232, 0, 0, 0, Vec::new())],
+        );
+
+        assert_eq!(fixture.channel.written().len(), 4);
+    }
+
+    #[test]
+    fn merge_limit() {
+        let (fixture, requester) = merging();
+        for name in ["a.example.", "b.example.", "c.example."] {
+            requester.request(server(), question(name), Vec::new());
+        }
+        let late = requester.request(server(), question("c.example."), Vec::new());
+
+        assert_eq!(fixture.channel.written().len(), 4);
+        assert!(!late.is_done());
+    }
+
+    #[test]
+    fn cancel() {
+        for cancel_first in [true, false] {
+            let (fixture, requester) = merging();
+            let first = requester.request(server(), question("example.com."), Vec::new());
+            let second = requester.request(server(), question("example.com."), Vec::new());
+            let (cancelled, live) = if cancel_first {
+                (&first, &second)
+            } else {
+                (&second, &first)
+            };
+            assert!(cancelled.cancel());
+
+            answer(&fixture, "example.com.");
+
+            assert!(live.get().is_ok());
+            assert!(cancelled.is_cancelled());
+        }
+    }
+
+    #[test]
+    fn waiter_error() {
+        let (fixture, requester) = merging();
+        let first = requester.request(server(), question("example.com."), Vec::new());
+        let second = requester.request(server(), question("example.com."), Vec::new());
+        let id = fixture.channel.written()[0].xid;
+
+        fixture
+            .client
+            .manager
+            .request(server(), id)
+            .unwrap()
+            .on_failure("boom", None);
+
+        assert!(first.get().is_err());
+        assert!(second.get().is_err());
+        assert_eq!(fixture.channel.written().len(), 1);
+    }
+
+    #[test]
+    fn waiter_retry() {
+        let (fixture, requester) = merging();
+        let first = requester.request(server(), question("example.com."), Vec::new());
+        let second = requester.request(server(), question("example.com."), Vec::new());
+
+        fixture.channel.run_tasks();
+
+        assert_eq!(first.get().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(!second.is_done());
+        assert_eq!(fixture.channel.written().len(), 2);
+        answer(&fixture, "example.com.");
+        assert!(second.get().is_ok());
     }
 }
