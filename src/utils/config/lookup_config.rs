@@ -19,11 +19,25 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 pub(crate) const DNS_PORT: u16 = 53;
 
-/// The lookup configuration: the origins.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The lookup configuration: the origins and the search domains.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LookupConfig {
     /// The addresses of the name servers.
     pub origins: Vec<SocketAddr>,
+    /// The search list for host name lookup.
+    pub search: Vec<String>,
+    /// The number of dots which must appear in a name before an initial absolute query will be made.
+    pub ndots: u32,
+}
+
+impl Default for LookupConfig {
+    fn default() -> Self {
+        Self {
+            origins: Vec::new(),
+            search: Vec::new(),
+            ndots: 1,
+        }
+    }
 }
 
 impl LookupConfig {
@@ -31,6 +45,7 @@ impl LookupConfig {
     pub fn system() -> Self {
         Self {
             origins: public_origins(LookupPolicy::detect()),
+            ..Self::default()
         }
     }
 }
@@ -64,5 +79,7 @@ mod tests {
                 .iter()
                 .all(|origin| origin.port() == DNS_PORT)
         );
+        assert!(config.search.is_empty());
+        assert_eq!(config.ndots, 1);
     }
 }

@@ -21,7 +21,7 @@ use crate::entities::record::Record;
 use crate::entities::record_type::RecordType;
 use crate::entities::response_code::ResponseCode;
 use crate::errors::context_error::ContextError;
-use crate::errors::unknown_host_error::{UnknownHostError, create_error_response};
+use crate::errors::unknown_host_error::{UnknownHostError, create_error_response, has_cause};
 use crate::hooks::work::{Chain, Work, WorkTask};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::Channel;
@@ -88,7 +88,7 @@ fn queue<R: Send + 'static>(
 ) {
     // Run the resolution on the event pool as we may need to submit multiple queries.
     run_async(requester.client(), async move {
-        match lookup.lookup(&lookup.name).await {
+        match lookup.search().await {
             Ok(records) => promise.complete(convert(&lookup, records)),
             Err(error) => promise.complete_exceptionally(error),
         };
@@ -177,6 +177,67 @@ impl Lookup {
             .session_config()
             .lookup_policy
             .select(addresses)
+    }
+
+    async fn search(self: &Arc<Self>) -> io::Result<Vec<Record>> {
+        let session = self.requester().client().session_config();
+        if session.search.is_empty() || session.ndots == 0 || self.name.ends_with('.') {
+            return self.lookup(&self.name).await;
+        }
+        let mut candidates: Vec<String> = session
+            .search
+            .iter()
+            .map(|scope| format!("{}.{scope}", self.name))
+            .collect();
+        if self.name.matches('.').count() < session.ndots as usize {
+            candidates.push(self.name.clone());
+        } else {
+            candidates.insert(0, self.name.clone());
+        }
+
+        let mut last = None;
+        for candidate in candidates {
+            match self.candidate(&candidate).await {
+                Ok(records) => return Ok(records),
+                Err(error) if has_cause(&error) => return Err(self.invalid_search(error)),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(self.invalid_search(last.unwrap()))
+    }
+
+    fn invalid_search(&self, cause: io::Error) -> io::Error {
+        let scopes = &self.requester().client().session_config().search;
+        let error = UnknownHostError::with_cause(
+            format!(
+                "Could not resolve {} with the types {:?} and the search domains {scopes:?}",
+                self.name, self.types
+            ),
+            ContextError::shared(Arc::new(cause)),
+        );
+        io::Error::new(io::ErrorKind::NotFound, error)
+    }
+
+    async fn candidate(self: &Arc<Self>, name: &str) -> io::Result<Vec<Record>> {
+        if name.len() - usize::from(name.ends_with('.')) > 253 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                UnknownHostError::new(name),
+            ));
+        }
+        let mut cached = None;
+        if self.is_caching() {
+            cached = self
+                .requester()
+                .cached(name, &self.context.additional_records);
+        }
+        match cached {
+            Some(cached) => Ok(cached?
+                .into_iter()
+                .map(|address| Record::from_address(name, address))
+                .collect()),
+            None => self.lookup(name).await,
+        }
     }
 
     async fn lookup(self: &Arc<Self>, name: &str) -> io::Result<Vec<Record>> {
@@ -333,7 +394,7 @@ impl Lookup {
                 return cached;
             }
             let lookup = Arc::new(Self::of(Arc::clone(&self.context), host, None));
-            Ok(lookup.addresses(&lookup.lookup(host).await?))
+            Ok(lookup.addresses(&lookup.search().await?))
         })
     }
 
@@ -522,7 +583,16 @@ impl Lookup {
 
     fn is_valid(&self, from: &str, record: &Record, names: &HashMap<String, String>) -> bool {
         let to = record.name.to_lowercase();
-        from == to || leads_to(from, &to, names)
+        from == to
+            || leads_to(from, &to, names)
+            || self
+                .requester()
+                .client()
+                .session_config()
+                .search
+                .iter()
+                .filter(|scope| !scope.is_empty())
+                .any(|scope| to == format!("{from}{}", qualified(scope)))
     }
 
     fn origins(&self, name: &str) -> Vec<InetSocketAddress> {

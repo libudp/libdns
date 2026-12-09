@@ -59,6 +59,7 @@ fn setup_with(
             .iter()
             .map(|origin| origin.parse().unwrap())
             .collect(),
+        ..LookupConfig::default()
     };
     let hour = Duration::from_secs(3600);
     let requester = Requester::new(
@@ -623,6 +624,30 @@ mod chains {
             message.answers = vec![a("cdn.example.net.", "192.0.2.9")]
         });
         assert_eq!(action.complete().unwrap(), [ip("192.0.2.9")]);
+    }
+
+    #[test]
+    fn search_order() {
+        let setup = setup(&[FIRST], |session| {
+            session.search = vec![
+                "ns1.svc.cluster.local".to_owned(),
+                "svc.cluster.local".to_owned(),
+            ];
+            session.ndots = 5;
+        });
+        let action = setup.requester.retrieve_all_by_name(Some("db"), &[]);
+
+        assert_eq!(setup.names()[0].0, "db.ns1.svc.cluster.local.");
+        setup.reply(0, |message| {
+            message.rcode = ResponseCode::NXDOMAIN;
+            message.authoritative = true;
+        });
+        assert_eq!(setup.names()[1].0, "db.svc.cluster.local.");
+        setup.reply(1, |message| {
+            message.answers = vec![a("db.svc.cluster.local.", "10.96.0.42")]
+        });
+
+        assert_eq!(action.complete().unwrap(), [ip("10.96.0.42")]);
     }
 
     #[test]

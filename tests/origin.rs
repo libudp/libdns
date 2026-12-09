@@ -107,6 +107,7 @@ fn answer(table: &'static [(&'static str, Ipv4Addr)]) -> impl Fn(&Message) -> Op
 fn builder(server: &Server) -> DefaultOriginManagerBuilder {
     let config = LookupConfig {
         origins: vec![server.address],
+        ..LookupConfig::default()
     };
     DefaultOriginManagerBuilder::new()
         .set_lookup_config(config)
@@ -378,6 +379,12 @@ fn builder_settings() {
     let server = Server::start(answer(&[]));
     let manager = builder(&server)
         .set_default_timeout(Duration::from_secs(3))
+        .set_search(vec![
+            "a.example".to_owned(),
+            "b.example".to_owned(),
+            "a.example".to_owned(),
+        ])
+        .set_ndots(3)
         .set_max_query_count(4)
         .set_max_buffer_size(1232)
         .set_extension_enabled(false)
@@ -386,6 +393,8 @@ fn builder_settings() {
         .unwrap();
 
     assert_eq!(manager.default_timeout(), Some(Duration::from_secs(3)));
+    assert_eq!(manager.search(), ["a.example", "b.example"]);
+    assert_eq!(manager.ndots(), 3);
     assert_eq!(manager.max_query_count(), Some(4));
     assert_eq!(manager.max_buffer_size(), 1232);
     assert!(!manager.is_extension_enabled());
@@ -402,6 +411,8 @@ fn config_defaults() {
     let server = Server::start(answer(&[]));
     let config = LookupConfig {
         origins: vec![server.address],
+        search: vec!["lan".to_owned()],
+        ndots: 2,
     };
     let manager = DefaultOriginManagerBuilder::new()
         .set_lookup_config(config)
@@ -409,6 +420,8 @@ fn config_defaults() {
         .unwrap();
 
     assert_eq!(manager.default_timeout(), Some(Duration::from_secs(5)));
+    assert_eq!(manager.search(), ["lan"]);
+    assert_eq!(manager.ndots(), 2);
     assert_eq!(manager.max_query_count(), Some(16));
     assert_eq!(manager.max_buffer_size(), 4096);
     assert!(manager.is_extension_enabled());
@@ -424,6 +437,7 @@ fn shuffles_system_origins() {
     let manager = DefaultOriginManagerBuilder::new()
         .set_lookup_config(LookupConfig {
             origins: origins.clone(),
+            ..LookupConfig::default()
         })
         .set_origin_order(OriginOrder::Shuffled)
         .build()

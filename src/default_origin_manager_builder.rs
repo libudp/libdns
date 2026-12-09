@@ -39,6 +39,8 @@ const MAX_QUERY_COUNT: usize = 16;
 struct SessionSettings {
     default_timeout: Option<Duration>,
     lookup_policy: Option<LookupPolicy>,
+    search: Option<Vec<String>>,
+    ndots: Option<u32>,
     deep_lookup_enabled: bool,
     max_query_count: usize,
 }
@@ -48,6 +50,8 @@ impl Default for SessionSettings {
         Self {
             default_timeout: None,
             lookup_policy: None,
+            search: None,
+            ndots: None,
             deep_lookup_enabled: true,
             max_query_count: MAX_QUERY_COUNT,
         }
@@ -99,7 +103,7 @@ impl DefaultOriginManagerBuilder {
         }
     }
 
-    /// Sets the [`LookupConfig`] that should be used for the origins.
+    /// Sets the [`LookupConfig`] that should be used for the origins and the search domains.
     ///
     /// Default: [`LookupConfig::system`]
     pub fn set_lookup_config(mut self, config: LookupConfig) -> Self {
@@ -219,6 +223,29 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
+    /// Sets the search domains. Duplicates are dropped.
+    pub fn set_search(mut self, search: Vec<String>) -> Self {
+        let mut unique: Vec<String> = Vec::with_capacity(search.len());
+        for domain in search {
+            if !unique.contains(&domain) {
+                unique.push(domain);
+            }
+        }
+        self.session.search = Some(unique);
+        self
+    }
+
+    /// Sets the number of dots which must appear in a name before an initial absolute query will be made.
+    ///
+    /// A name with less dots is first tried with the search domains. With `0` the search domains are not used at
+    /// all.
+    ///
+    /// Default: the `ndots` of the [`LookupConfig`]
+    pub fn set_ndots(mut self, ndots: u32) -> Self {
+        self.session.ndots = Some(ndots);
+        self
+    }
+
     /// Builds a new [`OriginManager`] instance.
     ///
     /// # Errors
@@ -243,7 +270,7 @@ impl DefaultOriginManagerBuilder {
             .take()
             .unwrap_or_else(|| Arc::new(DefaultElementProvider::system()));
         let origin_provider = self.create_origin_provider(&lookup);
-        let session_config = self.create_session_config(policy);
+        let session_config = self.create_session_config(lookup, policy);
 
         let client =
             SocketClient::new(session_config, self.socket.clone(), self.event_pool.take())?;
@@ -289,11 +316,17 @@ impl DefaultOriginManagerBuilder {
         })
     }
 
-    fn create_session_config(&self, policy: LookupPolicy) -> SessionConfig {
+    fn create_session_config(
+        &mut self,
+        lookup: LookupConfig,
+        policy: LookupPolicy,
+    ) -> SessionConfig {
         SessionConfig {
             default_timeout: Some(self.session.default_timeout.unwrap_or(DEFAULT_TIMEOUT)),
             deep_lookup_enabled: self.session.deep_lookup_enabled,
             lookup_policy: policy,
+            search: self.session.search.take().unwrap_or(lookup.search),
+            ndots: self.session.ndots.unwrap_or(lookup.ndots),
             max_query_count: Some(self.session.max_query_count),
         }
     }
