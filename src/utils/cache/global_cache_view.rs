@@ -94,6 +94,14 @@ impl GlobalCacheView {
         self.cache_at(name, target, authoritative, ttl, Instant::now());
     }
 
+    /// Removes the alias matching the given name. Returns whether it was cached.
+    pub fn remove(&self, name: &str) -> bool {
+        !self
+            .cache
+            .remove(&name::normalize(name), Instant::now())
+            .is_empty()
+    }
+
     /// Removes all elements of this cache.
     pub fn clear(&self) {
         self.cache.clear();
@@ -179,9 +187,12 @@ mod tests {
     }
 
     #[test]
-    fn clears() {
+    fn cleans_up_and_clears() {
         let cache = cache(0, 100);
+        cache.cache("a.", "x.", false, 10 * SECOND);
         cache.cache("b.", "y.", false, 10 * SECOND);
+        assert!(cache.remove("a."));
+        assert!(!cache.remove("a."));
         assert_eq!(cache.element_by_name("b.").as_deref(), Some("y."));
         cache.clear();
         assert_eq!(cache.element_by_name("b."), None);
