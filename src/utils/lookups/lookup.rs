@@ -355,7 +355,7 @@ impl Lookup {
                 &question,
                 &cache_name,
                 &origins[index],
-                &message,
+                &mut message,
                 &mut end,
             );
             match step {
@@ -440,7 +440,7 @@ impl Lookup {
         question: &Question,
         cache_name: &str,
         server: &InetSocketAddress,
-        response: &Message,
+        response: &mut Message,
         end: &mut ConnectionData,
     ) -> Step {
         let code = response.rcode;
@@ -485,10 +485,12 @@ impl Lookup {
             return Step::Skip;
         }
 
-        let records = self.records(work, question, response, &names, cache_name);
-        // We followed a CNAME chain that was part of the response without any extra queries.
-        let success = !records.is_empty()
-            && (names.is_empty() || self.is_mentioned(question, response, &names));
+        // We followed a CNAME chain that was part of the response without any extra queries. This is checked
+        // before the answers are moved out of the response.
+        let mentioned = names.is_empty() || self.is_mentioned(question, response, &names);
+        let answers = std::mem::take(&mut response.answers);
+        let records = self.records(work, question, answers, &names, cache_name);
+        let success = !records.is_empty() && mentioned;
         // If we found the correct result we can just stop here without following any extra CNAME records in the
         // response.
         if success {
@@ -601,13 +603,13 @@ impl Lookup {
         &self,
         work: &mut WorkTask,
         question: &Question,
-        response: &Message,
+        answers: Vec<Record>,
         names: &HashMap<String, String>,
         cache_name: &str,
     ) -> Vec<Record> {
         let from = question.name.to_lowercase();
         let mut records = Vec::new();
-        for record in &response.answers {
+        for record in answers {
             let address = record.address();
             let mut rejected = false;
             if let Some(address) = address {
@@ -615,7 +617,7 @@ impl Lookup {
             }
             let skipped = rejected
                 || !self.types.contains(&record.rrtype)
-                || !self.is_valid(&from, record, names)
+                || !self.is_valid(&from, &record, names)
                 || (self.is_caching() && address.is_none());
             if skipped {
                 continue;
@@ -628,7 +630,7 @@ impl Lookup {
                     Duration::from_secs(u64::from(record.ttl)),
                 );
             }
-            records.push(record.clone());
+            records.push(record);
             // Note that we do not break from the loop here, so we decode/cache all A/AAAA records.
         }
         records

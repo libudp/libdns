@@ -20,7 +20,7 @@ use crate::entities::record_type::RecordType;
 use crate::entities::response_code::ResponseCode;
 use crate::utils::buffer::{Reader, check, create_parsing_error};
 use crate::utils::name;
-use bytes::{BufMut, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use std::io;
 
 const MAX_RECORD_COUNT: u16 = 4096;
@@ -106,13 +106,17 @@ pub struct Message {
 impl Message {
     /// The cookie of the OPT record of this message, RFC 7873.
     pub fn cookie(&self) -> Option<&[u8]> {
+        self.cookie_data().map(|data| &data[..])
+    }
+
+    pub(crate) fn cookie_data(&self) -> Option<&Bytes> {
         let RData::Opt(extensions) = &self.opt()?.rdata else {
             return None;
         };
         extensions
             .iter()
             .find(|extension| extension.code == Extension::COOKIE)
-            .map(|extension| &extension.data[..])
+            .map(|extension| &extension.data)
     }
 
     /// Decodes a response.

@@ -16,6 +16,7 @@
 
 use crate::utils::buffer::{Reader, check, create_parsing_error};
 use bytes::{BufMut, BytesMut};
+use std::borrow::Cow;
 use std::io;
 
 pub(crate) const ROOT: &str = ".";
@@ -78,14 +79,15 @@ fn decode0(reader: &mut Reader<'_>) -> io::Result<String> {
     let mut resume = None;
     let mut references = 0;
     let mut size = 1;
-    let mut name = String::new();
+    // The labels are gathered here first, so the name is allocated once at its final size.
+    let mut name = [0; MAX_NAME];
     while reader.remaining() > 0 {
         let length = usize::from(reader.u8()?);
         if length == 0 {
             if let Some(pos) = resume {
                 reader.pos = pos;
             }
-            return Ok(name);
+            return Ok(String::from_utf8_lossy(&name[..size - 1]).into_owned());
         } else if length & 0xc0 != 0xc0 {
             let label = reader.take(length)?;
             if length > MAX_LABEL {
@@ -93,14 +95,15 @@ fn decode0(reader: &mut Reader<'_>) -> io::Result<String> {
                     "Label of {length} bytes exceeds the limit of {MAX_LABEL}!"
                 )));
             }
+            let start = size - 1;
             size += 1 + length;
             if size > MAX_NAME {
                 return Err(create_parsing_error(format!(
                     "Name may not exceed {MAX_NAME} bytes"
                 )));
             }
-            name.push_str(&String::from_utf8_lossy(label));
-            name.push('.');
+            name[start..start + length].copy_from_slice(label);
+            name[start + length] = b'.';
             continue;
         }
 
@@ -127,8 +130,16 @@ fn decode0(reader: &mut Reader<'_>) -> io::Result<String> {
     ))
 }
 
-pub(crate) fn normalize(name: &str) -> String {
-    name.strip_suffix('.').unwrap_or(name).to_lowercase()
+pub(crate) fn normalize(name: &str) -> Cow<'_, str> {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if name
+        .bytes()
+        .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
+    {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.to_lowercase())
+    }
 }
 
 pub(crate) fn is_subdomain(name: &str, domain: &str) -> bool {
@@ -136,7 +147,7 @@ pub(crate) fn is_subdomain(name: &str, domain: &str) -> bool {
     domain.is_empty()
         || name == domain
         || name
-            .strip_suffix(&domain)
+            .strip_suffix(&*domain)
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
@@ -150,9 +161,6 @@ pub(crate) fn qualified(name: &str) -> String {
 }
 
 pub(crate) fn randomize_case(name: &str) -> String {
-    let mut bits = vec![0; name.len().div_ceil(8)];
-    rand::fill(&mut bits[..]);
-
     let mut casing = name.as_bytes().to_vec();
     let mut start = 0;
     while start < name.len() {
@@ -164,9 +172,8 @@ pub(crate) fn randomize_case(name: &str) -> String {
             .get(..4)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("xn--"));
         if !is_punycode {
-            for (index, byte) in casing.iter_mut().enumerate().take(end).skip(start) {
-                let flipped = byte.is_ascii_alphabetic() && bits[index / 8] >> (index % 8) & 1 != 0;
-                if flipped {
+            for byte in &mut casing[start..end] {
+                if byte.is_ascii_alphabetic() && rand::random::<bool>() {
                     // Toggle the case bit.
                     *byte ^= 0x20;
                 }

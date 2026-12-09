@@ -16,6 +16,7 @@
 
 use crate::interactions::request::Request;
 use crate::utils::lock::lock;
+use bytes::Bytes;
 use rand::seq::SliceRandom;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -25,7 +26,7 @@ pub(crate) const CLIENT_COOKIE_LENGTH: usize = 8;
 
 pub(crate) struct ConnectionManager {
     connections: Mutex<HashMap<SocketAddr, Arc<Mutex<Connection>>>>,
-    cookies: Mutex<HashMap<SocketAddr, Vec<u8>>>,
+    cookies: Mutex<HashMap<SocketAddr, Bytes>>,
 }
 
 impl ConnectionManager {
@@ -75,19 +76,19 @@ impl ConnectionManager {
         true
     }
 
-    pub(crate) fn cookie(&self, address: SocketAddr) -> Vec<u8> {
+    pub(crate) fn cookie(&self, address: SocketAddr) -> Bytes {
         let mut cookies = lock(&self.cookies);
         cookies
             .entry(canonical(address))
             .or_insert_with(|| {
-                let mut cookie = vec![0; CLIENT_COOKIE_LENGTH];
-                rand::fill(&mut cookie[..]);
-                cookie
+                let mut cookie = [0; CLIENT_COOKIE_LENGTH];
+                rand::fill(&mut cookie);
+                Bytes::copy_from_slice(&cookie)
             })
             .clone()
     }
 
-    pub(crate) fn set_cookie(&self, address: SocketAddr, cookie: Vec<u8>) {
+    pub(crate) fn set_cookie(&self, address: SocketAddr, cookie: Bytes) {
         lock(&self.cookies).insert(canonical(address), cookie);
     }
 
@@ -459,8 +460,8 @@ mod tests {
             assert_eq!(manager.cookie(address("::ffff:192.0.2.1", 53)), cookie);
             assert_ne!(manager.cookie(other()), cookie);
 
-            let received = [cookie.as_slice(), &[9; 16]].concat();
-            manager.set_cookie(server(), received.clone());
+            let received = [&cookie[..], &[9; 16]].concat();
+            manager.set_cookie(server(), received.clone().into());
             assert_eq!(manager.cookie(server()), received);
             assert_ne!(manager.cookie(other()), received);
         }
