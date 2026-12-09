@@ -30,6 +30,11 @@ use std::io;
 use std::net::IpAddr;
 use std::time::Duration;
 
+const ADDRESS: &str = "10.96.0.42";
+// Mirrors a Kubernetes resolv.conf: the pod's own namespace is the first search domain, so a service in another
+// namespace always yields NXDOMAIN for the first permutation and resolves via the second.
+const SEARCH: [&str; 2] = ["ns1.svc.cluster.local", "svc.cluster.local"];
+
 #[derive(Default)]
 struct Hosts(HashMap<String, Vec<IpAddr>>);
 
@@ -66,7 +71,11 @@ fn requester(fixture: &Fixture, hosts: Hosts, cache: &Arc<AddressCacheView>) -> 
 }
 
 fn fixture() -> Fixture {
-    Fixture::configured(|session, _| session.lookup_policy = LookupPolicy::IPV4_ONLY)
+    Fixture::configured(|session, _| {
+        session.lookup_policy = LookupPolicy::IPV4_ONLY;
+        session.search = SEARCH.map(str::to_owned).to_vec();
+        session.ndots = 5;
+    })
 }
 
 fn question(name: &str) -> Question {
@@ -257,6 +266,59 @@ mod cache {
             .unwrap_err();
 
         assert!(crate::errors::unknown_host_error::has_cause(&error));
+    }
+
+    #[test]
+    fn search_cache() {
+        let fixture = fixture();
+        let cache = cache();
+        let ttl = Duration::from_secs(60);
+        cache.cache_failure("other-service.ns1.svc.cluster.local", &[], &unknown(), ttl);
+        cache.cache("other-service.svc.cluster.local", &[], ip(ADDRESS), ttl);
+        let requester = requester(&fixture, Hosts::default(), &cache);
+
+        assert_eq!(
+            requester.cached("other-service", &[]).unwrap().unwrap(),
+            [ip(ADDRESS)]
+        );
+    }
+
+    #[test]
+    fn search_failure() {
+        // If a positively cached permutation expired and only a negative entry remains, the remaining search
+        // domains and the bare hostname must still be queried.
+        let fixture = fixture();
+        let cache = cache();
+        cache.cache_failure(
+            "other-service.ns1.svc.cluster.local",
+            &[],
+            &unknown(),
+            Duration::from_secs(60),
+        );
+        let requester = requester(&fixture, Hosts::default(), &cache);
+
+        assert!(requester.cached("other-service", &[]).is_none());
+    }
+
+    #[test]
+    fn search_skipped() {
+        let ttl = Duration::from_secs(60);
+        let cache = cache();
+        cache.cache("name.svc.cluster.local", &[], ip(ADDRESS), ttl);
+
+        let fixture = fixture();
+        let requester = requester(&fixture, Hosts::default(), &cache);
+        assert!(requester.cached("name.", &[]).is_none());
+
+        let off = Fixture::configured(|session, _| {
+            session.search = SEARCH.map(str::to_owned).to_vec();
+            session.ndots = 0;
+        });
+        assert!(
+            self::requester(&off, Hosts::default(), &cache)
+                .cached("name", &[])
+                .is_none()
+        );
     }
 
     #[test]

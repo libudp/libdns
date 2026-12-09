@@ -118,6 +118,7 @@ mod tests {
                 "192.0.2.2:53".parse().unwrap(),
                 "[2001:db8::3]:53".parse().unwrap(),
             ],
+            ..LookupConfig::default()
         }
     }
 

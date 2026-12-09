@@ -66,6 +66,16 @@ impl OriginManager {
         self.client.session_config().lookup_policy
     }
 
+    /// The search domains used by this [`OriginManager`] instance.
+    pub fn search(&self) -> &[String] {
+        &self.client.session_config().search
+    }
+
+    /// The number of dots which must appear in a name before an initial absolute query will be made.
+    pub fn ndots(&self) -> u32 {
+        self.client.session_config().ndots
+    }
+
     /// Used to determine whether or not recursion is desired for the queries (RD).
     pub fn is_deep_lookup_enabled(&self) -> bool {
         self.client.session_config().deep_lookup_enabled
@@ -186,7 +196,7 @@ impl OriginManager {
     /// Sends a query with the provided question to the first of the [`origins`](Self::origins).
     ///
     /// Unlike [`retrieve_records`](Self::retrieve_records), this sends a single query and returns its response as it
-    /// is. Aliases are not followed and the caches are not used.
+    /// is. Aliases are not followed, the caches and the search domains are not used.
     pub fn request_default(
         &self,
         question: &Question,

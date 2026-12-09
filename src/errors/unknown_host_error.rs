@@ -92,7 +92,6 @@ pub(crate) fn create_error_response(code: ResponseCode) -> Option<io::Error> {
     Some(io::Error::new(kind, UnknownHostError::response(code)))
 }
 
-#[cfg(test)]
 pub(crate) fn has_cause(error: &(dyn Error + 'static)) -> bool {
     let mut current = Some(error);
     while let Some(error) = current {

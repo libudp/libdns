@@ -21,6 +21,7 @@ use crate::entities::record::{RData, Record};
 use crate::entities::record_type::RecordType;
 use crate::requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
 use crate::utils::buffer::check;
+use crate::utils::cache::address_cache_view::CacheNode;
 use crate::utils::lookups::lookup::{address_lookup, record_lookup};
 use libudp::utils::concurrent::CompletableFuture;
 use std::io;
@@ -194,9 +195,7 @@ impl Requester {
         name: &str,
         additional_records: &[Record],
     ) -> Option<io::Result<Vec<IpAddr>>> {
-        let cache = self
-            .address_cache
-            .elements_by_name(name, additional_records);
+        let cache = self.elements_by_name(name, additional_records);
         if let Some(cause) = cache.first()?.error() {
             return Some(Err(cause));
         }
@@ -212,6 +211,30 @@ impl Requester {
         } else {
             Some(Ok(addresses))
         }
+    }
+
+    fn elements_by_name(&self, name: &str, additional_records: &[Record]) -> Vec<CacheNode> {
+        let session = self.client.session_config();
+        let elements = self
+            .address_cache
+            .elements_by_name(name, additional_records);
+        if !elements.is_empty() || session.ndots == 0 || name.ends_with('.') {
+            return elements;
+        }
+        for scope in &session.search {
+            let cache = self
+                .address_cache
+                .elements_by_name(&format!("{name}.{scope}"), additional_records);
+            // Only a positive cache entry lets us draw a conclusion about the bare hostname. A negative entry
+            // just means that this specific search domain permutation does not exist, which must neither
+            // short-circuit the remaining search domains nor the lookup of the bare hostname itself.
+            if let Some(node) = cache.first() {
+                if node.error().is_none() {
+                    return cache;
+                }
+            }
+        }
+        elements
     }
 }
 

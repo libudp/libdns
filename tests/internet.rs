@@ -40,6 +40,7 @@ fn builder(origin: &str) -> DefaultOriginManagerBuilder {
             .chain(sibling(origin))
             .map(|origin| origin.parse::<SocketAddr>().unwrap())
             .collect(),
+        ..LookupConfig::default()
     };
     DefaultOriginManagerBuilder::new()
         .set_lookup_config(config)

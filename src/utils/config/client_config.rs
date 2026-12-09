@@ -22,6 +22,8 @@ pub(crate) struct SessionConfig {
     pub(crate) default_timeout: Option<Duration>,
     pub(crate) deep_lookup_enabled: bool,
     pub(crate) lookup_policy: LookupPolicy,
+    pub(crate) search: Vec<String>,
+    pub(crate) ndots: u32,
     pub(crate) max_query_count: Option<usize>,
 }
 
@@ -37,6 +39,8 @@ impl Default for SessionConfig {
             default_timeout: None,
             deep_lookup_enabled: true,
             lookup_policy: LookupPolicy::detect(),
+            search: Vec::new(),
+            ndots: 1,
             max_query_count: Some(16),
         }
     }
