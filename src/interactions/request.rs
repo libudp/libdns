@@ -279,10 +279,20 @@ impl Request {
         if self.result.is_done() {
             return;
         }
-        self.result.complete_exceptionally(self.timeout_error());
+        // We did start a retry with TCP.
+        if self.client.socket_config().retry_on_timeout && self.can_reconnect() {
+            let this = Arc::clone(self);
+            self.reconnect(Box::new(move |error| {
+                this.result
+                    .complete_exceptionally(this.timeout_error(Some(error)));
+            }));
+            return;
+        }
+        // No retry via TCP.
+        self.result.complete_exceptionally(self.timeout_error(None));
     }
 
-    fn timeout_error(&self) -> io::Error {
+    fn timeout_error(&self, suppressed: Option<io::Error>) -> io::Error {
         let millis = self
             .client
             .session_config()
@@ -294,7 +304,7 @@ impl Request {
             io::ErrorKind::TimedOut,
             ContextError::new(
                 format!("Packet has timed out after {millis} milliseconds"),
-                None,
+                suppressed,
             ),
         )
     }
@@ -846,6 +856,44 @@ pub(crate) mod tests {
             request.handle_response(truncated(id), Transport::Udp);
             tcp.client.connected(Err(io::Error::other("refused")));
             assert!(tcp.result.get().unwrap().message().truncated);
+        }
+
+        #[test]
+        fn tcp_timeout_fallback() {
+            let fixture = Fixture::with_tcp(|session, socket| {
+                session.default_timeout = Some(Duration::from_secs(1));
+                socket.retry_on_timeout = true;
+            });
+            let (_, _) = fixture.execute();
+
+            fixture.channel.run_tasks();
+            assert!(!fixture.result.is_done());
+            let tcp = FakeChannel::new(Transport::Tcp);
+            fixture.client.connected(Ok(tcp.clone()));
+            let tcp_id = tcp.written()[0].xid;
+            tcp.request()
+                .handle_fallback_response(response(tcp_id, "example.com."));
+
+            assert_eq!(fixture.result.get().unwrap().message().xid, tcp_id);
+        }
+
+        #[test]
+        fn tcp_timeout() {
+            let fixture = Fixture::with_tcp(|session, socket| {
+                session.default_timeout = Some(Duration::from_secs(1));
+                socket.retry_on_timeout = true;
+            });
+            fixture.execute();
+
+            fixture.channel.run_tasks();
+            fixture.client.connected(Err(io::Error::other("refused")));
+
+            let error = fixture.result.get().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(
+                error.get_ref().unwrap().source().unwrap().to_string(),
+                "refused"
+            );
         }
 
         #[test]

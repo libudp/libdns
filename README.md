@@ -25,8 +25,8 @@ settings for the sockets, the caches, the lookups and the hooks it wants to use:
   `resolv.conf` of the system by default
 * `set_local_address` and `set_tcp_enabled` - Choose the address the sockets are bound to, and whether a query that was
   cut off falls back to TCP
-* `set_default_timeout` and `set_max_query_count` - Choose how long a query may take, and how many queries a single
-  lookup may send
+* `set_default_timeout`, `set_request_timeout_retry` and `set_max_query_count` - Choose how long a query may take,
+  whether a timed out query is asked again over TCP, and how many queries a single lookup may send
 * `set_lookup_policy` - Choose which IP versions are looked up and preferred
 * `set_address_cache`, `set_cname_cache` and `set_origin_cache` - Choose the caches of the results, or
   `set_required_range` and `set_error_cache_expiry` to choose how long the default ones keep them

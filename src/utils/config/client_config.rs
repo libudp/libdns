@@ -52,6 +52,7 @@ impl Default for SessionConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SocketConfig {
+    pub(crate) retry_on_timeout: bool,
     pub(crate) max_buffer_size: u16,
     pub(crate) extension_enabled: bool,
 }
@@ -59,6 +60,7 @@ pub(crate) struct SocketConfig {
 impl Default for SocketConfig {
     fn default() -> Self {
         Self {
+            retry_on_timeout: false,
             max_buffer_size: 4096,
             extension_enabled: true,
         }
