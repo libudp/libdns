@@ -34,6 +34,7 @@ use crate::utils::lookups::lookup_policy::LookupPolicy;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
 use log::debug;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,6 +84,7 @@ struct HookSettings {
 /// Used to create new [`OriginManager`] instances.
 pub struct DefaultOriginManagerBuilder {
     lookup_config: Option<LookupConfig>,
+    local_address: Option<SocketAddr>,
     tcp_enabled: bool,
     event_pool: Option<ScheduledThreadPoolExecutor>,
     socket: SocketConfig,
@@ -104,6 +106,7 @@ impl DefaultOriginManagerBuilder {
     pub fn new() -> Self {
         Self {
             lookup_config: None,
+            local_address: None,
             tcp_enabled: true,
             event_pool: None,
             socket: SocketConfig::default(),
@@ -118,6 +121,14 @@ impl DefaultOriginManagerBuilder {
     /// Default: [`LookupConfig::system`]
     pub fn set_lookup_config(mut self, config: LookupConfig) -> Self {
         self.lookup_config = Some(config);
+        self
+    }
+
+    /// Sets the local address the sockets are bound to.
+    ///
+    /// Default: `[::]:0`, or `0.0.0.0:0` if IPv6 is not available
+    pub fn set_local_address(mut self, address: SocketAddr) -> Self {
+        self.local_address = Some(address);
         self
     }
 
@@ -319,6 +330,7 @@ impl DefaultOriginManagerBuilder {
         let client = SocketClient::new(
             session_config,
             self.socket.clone(),
+            self.local_address,
             self.tcp_enabled,
             self.event_pool.take(),
         )?;
