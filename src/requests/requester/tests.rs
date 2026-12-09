@@ -119,7 +119,7 @@ fn answer(fixture: &Fixture, name: &str) {
         .manager
         .request(server(), id)
         .unwrap()
-        .handle_response(response(id, name), Transport::Udp);
+        .handle_response(response(id, name, None), Transport::Udp);
 }
 
 struct Recorder(Arc<Mutex<Vec<&'static str>>>);
@@ -437,7 +437,7 @@ mod queries {
             .manager
             .request(server(), id)
             .unwrap()
-            .handle_response(response(id, "example.com."), Transport::Udp);
+            .handle_response(response(id, "example.com.", None), Transport::Udp);
         assert_eq!(result.get().unwrap().message().xid, id);
     }
 

@@ -15,12 +15,13 @@
  */
 
 use crate::entities::message::{Message, Question};
-use crate::entities::record::Record;
+use crate::entities::record::{Extension, Record};
 use crate::entities::record_type::RecordType;
+use crate::entities::response_code::ResponseCode;
 use crate::errors::context_error::ContextError;
 use crate::hooks::work::{Chain, Work, WorkTask};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
-use crate::managers::connection_manager::ConnectionManager;
+use crate::managers::connection_manager::{CLIENT_COOKIE_LENGTH, ConnectionManager};
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
 use libudp::utils::concurrent::{CompletableFuture, Outcome};
@@ -91,6 +92,8 @@ pub(crate) struct Request {
     result: CompletableFuture<InteractionCallbackResponse>,
     listener: Chain,
     payload_size: Option<u16>,
+    cookie: Option<Vec<u8>>,
+    is_retry: bool,
     id: OnceLock<u16>,
 }
 
@@ -104,8 +107,32 @@ impl Request {
         result: CompletableFuture<InteractionCallbackResponse>,
         listener: Chain,
     ) -> Arc<Self> {
+        Self::create(
+            client,
+            channel,
+            address,
+            question,
+            additional_records,
+            result,
+            listener,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        client: Arc<dyn Client>,
+        channel: Arc<dyn Channel>,
+        address: SocketAddr,
+        question: Question,
+        additional_records: Vec<Record>,
+        result: CompletableFuture<InteractionCallbackResponse>,
+        listener: Chain,
+        is_retry: bool,
+    ) -> Arc<Self> {
         let payload_size =
             Self::payload_size(client.as_ref(), channel.as_ref(), &additional_records);
+        let cookie = payload_size.map(|_| client.manager().cookie(address));
         Arc::new(Self {
             client,
             channel,
@@ -115,6 +142,8 @@ impl Request {
             result,
             listener,
             payload_size,
+            cookie,
+            is_retry,
             id: OnceLock::new(),
         })
     }
@@ -164,7 +193,20 @@ impl Request {
             }));
             return;
         }
-        if self.is_expected(&response) {
+        if !self.is_expected(&response) {
+            return;
+        }
+        if self.cookie.is_some() {
+            if let Some(received) = response.message().cookie() {
+                self.client
+                    .manager()
+                    .set_cookie(self.address, received.to_vec());
+            }
+        }
+        let refused = self.cookie.is_some() && response.message().rcode == ResponseCode::BADCOOKIE;
+        if refused {
+            self.on_cookie_refused();
+        } else {
             self.result.complete(response);
         }
     }
@@ -177,6 +219,11 @@ impl Request {
             warn!(
                 "Received response for a question that is not currently expected. Expected: {:?}, Found: {response:?}",
                 self.question
+            );
+        } else if !self.is_cookie_valid(response.message().cookie()) {
+            warn!(
+                "Ignoring response from {} with a wrong cookie",
+                self.address
             );
         } else {
             return true;
@@ -191,6 +238,41 @@ impl Request {
             && expected.rrclass == question.rrclass
             && (!self.client.socket_config().casing_checks_enabled
                 || expected.name == question.name)
+    }
+
+    fn is_cookie_valid(&self, received: Option<&[u8]>) -> bool {
+        let cookie = match &self.cookie {
+            Some(cookie) => cookie,
+            None => return true,
+        };
+        if received.is_none() {
+            return cookie.len() == CLIENT_COOKIE_LENGTH;
+        }
+        let received = received.unwrap();
+        // The length of a client cookie plus the length of a server cookie, RFC 7873, section 4.
+        (16..=40).contains(&received.len())
+            && received[..CLIENT_COOKIE_LENGTH] == cookie[..CLIENT_COOKIE_LENGTH]
+    }
+
+    fn on_cookie_refused(self: &Arc<Self>) {
+        if self.is_retry {
+            self.result.complete_exceptionally(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Received BADCOOKIE response after retrying with the new cookie",
+            ));
+        } else {
+            Self::create(
+                Arc::clone(&self.client),
+                Arc::clone(&self.channel),
+                self.address,
+                self.question.clone(),
+                self.additional_records.clone(),
+                self.result.clone(),
+                Arc::clone(&self.listener),
+                true,
+            )
+            .execute();
+        }
     }
 
     pub(crate) fn execute(self: &Arc<Self>) {
@@ -236,8 +318,14 @@ impl Request {
 
     fn create_message(&self, id: u16) -> Message {
         let mut additional = self.additional_records.clone();
-        if let Some(size) = self.payload_size {
-            additional.push(Record::opt(size, 0, 0, 0, Vec::new()));
+        if let (Some(size), Some(cookie)) = (self.payload_size, &self.cookie) {
+            additional.push(Record::opt(
+                size,
+                0,
+                0,
+                0,
+                vec![Extension::cookie(cookie.clone())],
+            ));
         }
         Message {
             xid: id,
@@ -607,29 +695,45 @@ pub(crate) mod tests {
             let id = self.channel.written().last().unwrap().xid;
             (request, id)
         }
+
+        pub(crate) fn cookie(&self) -> Vec<u8> {
+            self.client.manager.cookie(server())
+        }
     }
 
-    pub(crate) fn response(id: u16, name: &str) -> InteractionCallbackResponse {
+    pub(crate) fn response(
+        id: u16,
+        name: &str,
+        cookie: Option<Vec<u8>>,
+    ) -> InteractionCallbackResponse {
+        let additional = cookie
+            .map(|cookie| vec![Record::opt(0, 0, 0, 0, vec![Extension::cookie(cookie)])])
+            .unwrap_or_default();
         let content = Message {
             xid: id,
             response: true,
             questions: vec![question(name)],
+            additional,
             ..Message::default()
         };
         InteractionCallbackResponse::new(content, "192.0.2.9:4000".parse().unwrap(), Some(server()))
     }
 
     pub(crate) fn truncated(id: u16) -> InteractionCallbackResponse {
-        let mut content = response(id, "example.com.").into_message();
+        let mut content = response(id, "example.com.", None).into_message();
         content.truncated = true;
         InteractionCallbackResponse::new(content, server(), Some(server()))
+    }
+
+    fn with_cookie(fixture: &Fixture) -> Vec<u8> {
+        [fixture.cookie(), vec![7; 8]].concat()
     }
 
     mod sending {
         use super::*;
 
         #[test]
-        fn query() {
+        fn cookie_query() {
             let fixture = Fixture::new();
             fixture.request("example.com.", Vec::new()).execute();
 
@@ -641,6 +745,7 @@ pub(crate) mod tests {
             assert_eq!(message.questions, vec![question("example.com.")]);
             assert_eq!(message.additional.len(), 1);
             assert_eq!(message.additional[0].rrclass, ClassCode::from_code(4096));
+            assert_eq!(message.cookie(), Some(&fixture.cookie()[..]));
         }
 
         #[test]
@@ -727,7 +832,7 @@ pub(crate) mod tests {
             assert!(fixture.client.manager.request(server(), id).is_some());
             assert!(!request.is_done());
 
-            request.handle_response(response(id, "example.com."), Transport::Udp);
+            request.handle_response(response(id, "example.com.", None), Transport::Udp);
 
             assert!(request.is_done());
             assert_eq!(fixture.result.get().unwrap().message().xid, id);
@@ -742,10 +847,10 @@ pub(crate) mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
 
-            request.handle_response(response(id, "other.example."), Transport::Udp);
+            request.handle_response(response(id, "other.example.", None), Transport::Udp);
             assert!(!request.is_done());
 
-            let mut two = response(id, "example.com.").into_message();
+            let mut two = response(id, "example.com.", None).into_message();
             two.questions.push(question("example.com."));
             request.handle_response(
                 InteractionCallbackResponse::new(two, server(), None),
@@ -753,7 +858,7 @@ pub(crate) mod tests {
             );
             assert!(!request.is_done());
 
-            let mut other_type = response(id, "example.com.").into_message();
+            let mut other_type = response(id, "example.com.", None).into_message();
             other_type.questions[0].rrtype = RecordType::AAAA;
             request.handle_response(
                 InteractionCallbackResponse::new(other_type, server(), None),
@@ -771,11 +876,132 @@ pub(crate) mod tests {
                 request.execute();
                 let id = fixture.channel.written()[0].xid;
 
-                request.handle_response(response(id, "example.com."), Transport::Udp);
+                request.handle_response(response(id, "example.com.", None), Transport::Udp);
                 assert_eq!(request.is_done(), !checked);
-                request.handle_response(response(id, "ExAmPle.CoM."), Transport::Udp);
+                request.handle_response(response(id, "ExAmPle.CoM.", None), Transport::Udp);
                 assert!(request.is_done());
             }
+        }
+
+        #[test]
+        fn server_cookie() {
+            let fixture = Fixture::new();
+            let (request, id) = fixture.execute();
+            let received = with_cookie(&fixture);
+
+            request.handle_response(
+                response(id, "example.com.", Some(received.clone())),
+                Transport::Udp,
+            );
+
+            assert!(request.is_done());
+            assert_eq!(fixture.cookie(), received);
+        }
+
+        #[test]
+        fn bad_cookie() {
+            let fixture = Fixture::new();
+            let (request, id) = fixture.execute();
+            let ours = fixture.cookie();
+
+            let wrong = [vec![0; 8], ours[..8].to_vec()].concat();
+            let short = [ours.clone(), vec![7; 4]].concat();
+            let long = [ours.clone(), vec![7; 33]].concat();
+            for cookie in [wrong, short, long] {
+                request.handle_response(response(id, "example.com.", Some(cookie)), Transport::Udp);
+                assert!(!request.is_done());
+            }
+            assert_eq!(fixture.cookie(), ours);
+        }
+
+        #[test]
+        fn cookieless_server() {
+            let fixture = Fixture::new();
+            let (first, first_id) = fixture.execute();
+            first.handle_response(response(first_id, "example.com.", None), Transport::Udp);
+            assert!(first.is_done());
+
+            fixture
+                .client
+                .manager
+                .set_cookie(server(), with_cookie(&fixture));
+            let second = Request::new(
+                fixture.client.clone(),
+                fixture.channel.clone(),
+                server(),
+                question("example.com."),
+                Vec::new(),
+                CompletableFuture::new(),
+                empty(),
+            );
+            second.execute();
+            let second_id = fixture.channel.written()[1].xid;
+            second.handle_response(response(second_id, "example.com.", None), Transport::Udp);
+            assert!(!second.is_done());
+        }
+
+        #[test]
+        fn cookie_retry() {
+            let fixture = Fixture::new();
+            let (request, id) = fixture.execute();
+            let received = with_cookie(&fixture);
+            let mut refusal = response(id, "example.com.", Some(received.clone())).into_message();
+            refusal.rcode = ResponseCode::BADCOOKIE;
+            let refusal = InteractionCallbackResponse::new(refusal, server(), None);
+
+            request.handle_response(refusal.clone(), Transport::Udp);
+
+            assert!(!fixture.result.is_done());
+            let written = fixture.channel.written();
+            assert_eq!(written.len(), 2);
+            assert_eq!(written[1].cookie(), Some(&received[..]));
+            let retry = fixture
+                .client
+                .manager
+                .request(server(), written[1].xid)
+                .unwrap();
+
+            let mut second = refusal.into_message();
+            second.xid = written[1].xid;
+            retry.handle_response(
+                InteractionCallbackResponse::new(second, server(), None),
+                Transport::Udp,
+            );
+
+            let error = fixture.result.get().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(fixture.channel.written().len(), 2);
+            assert!(
+                fixture
+                    .client
+                    .manager
+                    .request(server(), written[1].xid)
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn cookie_refused() {
+            let fixture = Fixture::new();
+            let (request, id) = fixture.execute();
+            let received = with_cookie(&fixture);
+            let mut refusal = response(id, "example.com.", Some(received.clone())).into_message();
+            refusal.rcode = ResponseCode::BADCOOKIE;
+            request.handle_response(
+                InteractionCallbackResponse::new(refusal, server(), None),
+                Transport::Udp,
+            );
+
+            let retry_id = fixture.channel.written()[1].xid;
+            let retry = fixture.client.manager.request(server(), retry_id).unwrap();
+            retry.handle_response(
+                response(retry_id, "example.com.", Some(received)),
+                Transport::Udp,
+            );
+
+            assert_eq!(fixture.result.get().unwrap().message().xid, retry_id);
+            assert!(fixture.client.manager.request(server(), id).is_none());
+            assert!(fixture.client.manager.request(server(), retry_id).is_none());
         }
     }
 
@@ -804,7 +1030,7 @@ pub(crate) mod tests {
                 session.default_timeout = Some(Duration::from_secs(2));
             });
             let (request, id) = answered.execute();
-            request.handle_response(response(id, "example.com."), Transport::Udp);
+            request.handle_response(response(id, "example.com.", None), Transport::Udp);
             answered.channel.run_tasks();
             assert!(answered.result.get().is_ok());
             assert!(answered.channel.delays().is_empty());
@@ -845,7 +1071,7 @@ pub(crate) mod tests {
             assert!(!fixture.result.is_done());
 
             tcp.request()
-                .handle_fallback_response(response(sent[0].xid, "example.com."));
+                .handle_fallback_response(response(sent[0].xid, "example.com.", None));
 
             let received = fixture.result.get().unwrap();
             assert!(!received.message().truncated);
@@ -890,7 +1116,7 @@ pub(crate) mod tests {
             fixture.client.connected(Ok(tcp.clone()));
             let tcp_id = tcp.written()[0].xid;
             tcp.request()
-                .handle_fallback_response(response(tcp_id, "example.com."));
+                .handle_fallback_response(response(tcp_id, "example.com.", None));
 
             assert_eq!(fixture.result.get().unwrap().message().xid, tcp_id);
         }
