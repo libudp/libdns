@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::message::{Message, Question};
 use crate::entities::response_code::ResponseCode;
 use crate::hooks::work::Work;
@@ -63,6 +64,11 @@ pub trait ConnectionListener: Send + Sync {
     /// Called when the response has an error code.
     fn on_error_response(&self, work: &mut dyn Work, code: ResponseCode) {
         work.on_error_response(code);
+    }
+
+    /// Called when the response refers to other origins, which are asked next.
+    fn on_channel_update_parent(&self, work: &mut dyn Work, addresses: &[InetSocketAddress]) {
+        work.on_channel_update_parent(addresses);
     }
 
     /// Called when the name is an alias and the lookup continues with the provided question.

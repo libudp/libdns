@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::record_type::RecordType;
 use std::fmt;
 use std::io;
@@ -115,6 +116,11 @@ impl LookupPolicy {
         self.first().map_or(0, |ipv6_first| {
             u8::from(address.to_canonical().is_ipv6() != ipv6_first)
         })
+    }
+
+    /// The position of the provided origin in the ordering of this policy. Unresolved origins are last.
+    pub fn rank_origin(self, origin: &InetSocketAddress) -> u8 {
+        origin.address().map_or(2, |address| self.rank(&address))
     }
 
     /// Creates a list of the provided addresses with the filtering and the ordering of this policy applied.

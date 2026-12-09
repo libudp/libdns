@@ -29,6 +29,7 @@ use crate::requests::requester::Requester;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::config::lookup_config::DNS_PORT;
 use crate::utils::lock::lock;
+use crate::utils::lookups::origin_history::OriginHistory;
 use crate::utils::lookups::response_util::{cnames, leads_to, negative, resolve};
 use crate::utils::name::qualified;
 use crate::utils::task::run_async;
@@ -100,6 +101,7 @@ struct Lookup {
     types: Vec<RecordType>,
     name: String,
     rrclass: ClassCode,
+    parent: bool,
     cname_cache: Option<GlobalCacheView>,
 }
 
@@ -120,6 +122,7 @@ impl Lookup {
             is_cancelled: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(0),
+            owners: Mutex::new(HashMap::new()),
         });
         let hook = Arc::clone(&context);
         promise.when_complete(move |outcome| {
@@ -145,6 +148,7 @@ impl Lookup {
             types,
             name: name.to_owned(),
             rrclass,
+            parent: false,
             cname_cache,
             context,
         }
@@ -340,10 +344,21 @@ impl Lookup {
             };
             let mut message = content.into_message();
             work.read(&mut message);
-            let step = self.handle_response(&mut work, &question, &cache_name, &message, &mut end);
+            let step = self.handle_response(
+                &mut work,
+                &question,
+                &cache_name,
+                &origins[index],
+                &message,
+                &mut end,
+            );
             match step {
                 Step::Skip => index += 1,
                 Step::Cancel | Step::Done => break,
+                Step::Redirect(list) => {
+                    origins = list;
+                    index = 0;
+                }
                 Step::Follow(alias, list) => {
                     question = alias;
                     origins = list;
@@ -393,7 +408,10 @@ impl Lookup {
             if let Some(cached) = cache {
                 return cached;
             }
-            let lookup = Arc::new(Self::of(Arc::clone(&self.context), host, None));
+            let lookup = Arc::new(Self {
+                parent: true,
+                ..Self::of(Arc::clone(&self.context), host, None)
+            });
             Ok(lookup.addresses(&lookup.search().await?))
         })
     }
@@ -403,6 +421,7 @@ impl Lookup {
         work: &mut WorkTask,
         question: &Question,
         cache_name: &str,
+        server: &InetSocketAddress,
         response: &Message,
         end: &mut ConnectionData,
     ) -> Step {
@@ -417,6 +436,17 @@ impl Lookup {
             return Step::Skip;
         }
 
+        // Check if we have answers, if not this may be a non authority NS and so redirects must be handled.
+        let mut referral = None;
+        if response.answers.is_empty() {
+            referral = OriginHistory::parse(&question.name, response);
+        }
+        if let Some(history) = referral {
+            // The returned list may contain unresolved addresses that will be resolved on the fly.
+            let list = self.history(server, question, response, history);
+            work.on_channel_update_parent(&list);
+            return Step::Redirect(list);
+        }
         let names = match cnames(&question.name, response, self.cname_cache()) {
             Ok(names) => names,
             Err(error) => {
@@ -596,7 +626,80 @@ impl Lookup {
     }
 
     fn origins(&self, name: &str) -> Vec<InetSocketAddress> {
-        self.requester().origin_provider().elements_by_name(name)
+        let list = self.cached_origins(name);
+        if list.is_empty() {
+            self.requester().origin_provider().elements_by_name(name)
+        } else {
+            list
+        }
+    }
+
+    fn cached_origins(&self, name: &str) -> Vec<InetSocketAddress> {
+        if self.parent {
+            return Vec::new();
+        }
+        let cache = self.requester().origin_cache();
+        let mut rest = qualified(name);
+        while let Some((_, zone)) = rest.split_once('.') {
+            match zone.find('.') {
+                None => break,
+                Some(dot) if dot + 1 == zone.len() => break,
+                Some(_) => {}
+            }
+            let origins = cache.elements_by_name(zone);
+            if !origins.is_empty() {
+                return origins;
+            }
+            rest = zone.to_owned();
+        }
+        Vec::new()
+    }
+
+    fn history(
+        &self,
+        server: &InetSocketAddress,
+        question: &Question,
+        response: &Message,
+        mut history: OriginHistory,
+    ) -> Vec<InetSocketAddress> {
+        let owner = match server.host() {
+            None => Some(".".to_owned()),
+            Some(host) => lock(&self.context.owners)
+                .get(&host.to_ascii_lowercase())
+                .cloned(),
+        };
+        if let Some(zone) = owner {
+            history.set_owner(&zone);
+        }
+        let cache = self.requester().origin_cache();
+        let policy = self.requester().client().session_config().lookup_policy;
+        for record in &response.additional {
+            if let Some(address) = record.address() {
+                if policy.select([address]).is_empty() {
+                    continue;
+                }
+            }
+            // We may have multiple ADDITIONAL entries for the same nameserver name. For example one AAAA and one A
+            // record.
+            history.update_address(record, cache);
+        }
+        // Process all unresolved nameservers as well.
+        history.finish(self.requester().address_cache(), cache);
+
+        let mut list = cache.elements_by_name(&question.name);
+        if list.is_empty() {
+            // If there is no cache hit (which may be the case for example when an OriginCacheView that stores nothing is
+            // used), we will just directly use the provided nameservers.
+            list = history.history();
+            list.sort_by_key(|address| policy.rank_origin(address));
+        }
+        if let Some(zone) = history.owner() {
+            let mut owners = lock(&self.context.owners);
+            for host in list.iter().filter_map(InetSocketAddress::host) {
+                owners.insert(host.to_ascii_lowercase(), zone.to_owned());
+            }
+        }
+        list
     }
 }
 

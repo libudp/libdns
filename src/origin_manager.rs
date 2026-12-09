@@ -26,6 +26,7 @@ use crate::requests::requester::Requester;
 use crate::requests::socket_client::SocketClient;
 use crate::utils::address::is_unsafe;
 use crate::utils::cache::address_cache_view::AddressCacheView;
+use crate::utils::cache::origin_cache_view::OriginCacheView;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use libudp::utils::concurrent::CompletableFuture;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
@@ -52,6 +53,11 @@ impl OriginManager {
     /// [`AddressCacheView`] of all cached addresses.
     pub fn address_cache(&self) -> &AddressCacheView {
         self.requester.address_cache()
+    }
+
+    /// [`OriginCacheView`] of all cached origins.
+    pub fn origin_cache(&self) -> &OriginCacheView {
+        self.requester.origin_cache()
     }
 
     /// The default timeout to apply to every query.
@@ -254,5 +260,6 @@ impl OriginManager {
         self.client.shutdown();
         self.requester.address_cache().clear();
         self.requester.cname_cache().clear();
+        self.requester.origin_cache().clear();
     }
 }

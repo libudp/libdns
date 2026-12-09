@@ -15,6 +15,7 @@
  */
 
 use rustc_hash::FxHashMap;
+use std::cmp::Ordering;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,10 @@ pub(crate) struct ReadWriteLockCache<E> {
     state: RwLock<State<E>>,
     is_replace: fn(&E) -> bool,
     equals: fn(&E, &E) -> bool,
+    comparator: Option<Box<Comparator<E>>>,
 }
+
+pub(crate) type Comparator<E> = dyn Fn(&E, &E) -> Ordering + Send + Sync;
 
 struct State<E> {
     names: FxHashMap<String, Entries<E>>,
@@ -51,7 +55,16 @@ impl<E: Clone> ReadWriteLockCache<E> {
             state,
             is_replace,
             equals,
+            comparator: None,
         }
+    }
+
+    pub(crate) fn set_comparator(
+        mut self,
+        comparator: impl Fn(&E, &E) -> Ordering + Send + Sync + 'static,
+    ) -> Self {
+        self.comparator = Some(Box::new(comparator));
+        self
     }
 
     pub(crate) fn get(&self, name: &str, now: Instant) -> Vec<E> {
@@ -100,6 +113,7 @@ impl<E: Clone> ReadWriteLockCache<E> {
             }
         }
 
+        let comparator = self.comparator.as_deref();
         let expires = match state.names.get_mut(name) {
             Some(entries) => {
                 entries.add(
@@ -108,6 +122,7 @@ impl<E: Clone> ReadWriteLockCache<E> {
                     now + ttl,
                     self.is_replace,
                     self.equals,
+                    comparator,
                 );
                 entries.expires
             }
@@ -189,6 +204,7 @@ impl<E: Clone> Entries<E> {
         expires: Instant,
         is_replace: fn(&E) -> bool,
         equals: fn(&E, &E) -> bool,
+        comparator: Option<&Comparator<E>>,
     ) {
         if self.authoritative && !authoritative {
             return;
@@ -212,6 +228,9 @@ impl<E: Clone> Entries<E> {
             }
         } else {
             list.push(element);
+        }
+        if let Some(comparator) = comparator {
+            list.sort_by(comparator);
         }
         self.list = list;
         self.expires = self.expires.min(expires);

@@ -65,6 +65,7 @@ fn requester(fixture: &Fixture, hosts: Hosts, cache: &Arc<AddressCacheView>) -> 
         Arc::new(hosts),
         cache.clone(),
         Arc::new(DefaultOriginProvider::new(&LookupConfig::default())),
+        Arc::new(OriginCacheView::new(Duration::ZERO, hour).unwrap()),
         Arc::new(GlobalCacheView::new(Duration::ZERO, hour).unwrap()),
         Arc::new(()),
     )

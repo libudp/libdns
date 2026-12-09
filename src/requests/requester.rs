@@ -24,6 +24,7 @@ use crate::interactions::interaction_callback_response::InteractionCallbackRespo
 use crate::interactions::request::{Channel, Client, Request};
 use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
+use crate::utils::cache::origin_cache_view::OriginCacheView;
 use libudp::utils::concurrent::CompletableFuture;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ pub(crate) struct Requester {
     element_provider: Arc<dyn ElementProvider>,
     address_cache: Arc<AddressCacheView>,
     origin_provider: Arc<dyn OriginProvider>,
+    origin_cache: Arc<OriginCacheView>,
     cname_cache: Arc<GlobalCacheView>,
     listener_proxy: Arc<dyn ListenerProxy>,
 }
@@ -45,6 +47,7 @@ impl Requester {
         element_provider: Arc<dyn ElementProvider>,
         address_cache: Arc<AddressCacheView>,
         origin_provider: Arc<dyn OriginProvider>,
+        origin_cache: Arc<OriginCacheView>,
         cname_cache: Arc<GlobalCacheView>,
         listener_proxy: Arc<dyn ListenerProxy>,
     ) -> Arc<Self> {
@@ -53,6 +56,7 @@ impl Requester {
             element_provider,
             address_cache,
             origin_provider,
+            origin_cache,
             cname_cache,
             listener_proxy,
         })
@@ -76,6 +80,10 @@ impl Requester {
 
     pub(crate) fn origin_provider(&self) -> &Arc<dyn OriginProvider> {
         &self.origin_provider
+    }
+
+    pub(crate) fn origin_cache(&self) -> &OriginCacheView {
+        &self.origin_cache
     }
 
     pub(crate) fn cname_cache(&self) -> &GlobalCacheView {
