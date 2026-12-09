@@ -28,6 +28,7 @@ use crate::utils::config::client_config::SocketConfig;
 use crate::utils::config::lookup_config::LookupConfig;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
+use log::debug;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,6 +55,13 @@ impl Default for SessionSettings {
 }
 
 #[derive(Default)]
+struct CacheSettings {
+    address: Option<Arc<AddressCacheView>>,
+    required_range: Option<(Duration, Duration)>,
+    error_expiry: Option<Duration>,
+}
+
+#[derive(Default)]
 struct HookSettings {
     element_provider: Option<Arc<dyn ElementProvider>>,
     origin_provider: Option<Arc<dyn OriginProvider>>,
@@ -66,6 +74,7 @@ pub struct DefaultOriginManagerBuilder {
     event_pool: Option<ScheduledThreadPoolExecutor>,
     socket: SocketConfig,
     session: SessionSettings,
+    caches: CacheSettings,
     hooks: HookSettings,
 }
 
@@ -85,6 +94,7 @@ impl DefaultOriginManagerBuilder {
             event_pool: None,
             socket: SocketConfig::default(),
             session: SessionSettings::default(),
+            caches: CacheSettings::default(),
             hooks: HookSettings::default(),
         }
     }
@@ -94,6 +104,31 @@ impl DefaultOriginManagerBuilder {
     /// Default: [`LookupConfig::system`]
     pub fn set_lookup_config(mut self, config: LookupConfig) -> Self {
         self.lookup_config = Some(config);
+        self
+    }
+
+    /// Sets the [`AddressCacheView`] that should be used to cache the addresses.
+    ///
+    /// The times of [`set_required_range`](Self::set_required_range) and
+    /// [`set_error_cache_expiry`](Self::set_error_cache_expiry) are ignored for this cache.
+    pub fn set_address_cache(mut self, cache: Arc<AddressCacheView>) -> Self {
+        self.caches.address = Some(cache);
+        self
+    }
+
+    /// Configure the minimal and maximal time for which a response is kept in the caches.
+    ///
+    /// Default: [`Duration::ZERO`] and [`Duration::MAX`]
+    pub fn set_required_range(mut self, min: Duration, max: Duration) -> Self {
+        self.caches.required_range = Some((min, max));
+        self
+    }
+
+    /// Sets the time for which a failed lookup is kept in the cache.
+    ///
+    /// Default: [`Duration::ZERO`], failures are not cached
+    pub fn set_error_cache_expiry(mut self, expiry: Duration) -> Self {
+        self.caches.error_expiry = Some(expiry);
         self
     }
 
@@ -201,7 +236,7 @@ impl DefaultOriginManagerBuilder {
             .session
             .lookup_policy
             .unwrap_or_else(LookupPolicy::detect);
-        let (address_cache, cname_cache) = Self::create_caches()?;
+        let (address_cache, cname_cache) = self.create_caches()?;
         let element_provider = self
             .hooks
             .element_provider
@@ -223,9 +258,23 @@ impl DefaultOriginManagerBuilder {
         Ok(OriginManager::new(client, requester))
     }
 
-    fn create_caches() -> io::Result<(Arc<AddressCacheView>, Arc<GlobalCacheView>)> {
-        let (min, max) = (Duration::ZERO, Duration::MAX);
-        let address_cache = Arc::new(AddressCacheView::new(min, max, Duration::ZERO)?);
+    fn create_caches(&mut self) -> io::Result<(Arc<AddressCacheView>, Arc<GlobalCacheView>)> {
+        let (min, max) = self
+            .caches
+            .required_range
+            .unwrap_or((Duration::ZERO, Duration::MAX));
+        let failure = self.caches.error_expiry.unwrap_or(Duration::ZERO);
+        let has_ttl = self.caches.required_range.is_some() || self.caches.error_expiry.is_some();
+        let note = |set: bool, name: &str| {
+            if set && has_ttl {
+                debug!("{name} and TTLs are mutually exclusive. TTLs are ignored.");
+            }
+        };
+        note(self.caches.address.is_some(), "address_cache");
+        let address_cache = match self.caches.address.take() {
+            Some(cache) => cache,
+            None => Arc::new(AddressCacheView::new(min, max, failure)?),
+        };
         let cname_cache = Arc::new(GlobalCacheView::new(min, max)?);
         Ok((address_cache, cname_cache))
     }
