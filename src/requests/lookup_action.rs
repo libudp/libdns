@@ -16,7 +16,7 @@
 
 use crate::entities::record::Record;
 use libudp::requests::sockactions::SocketAction;
-use libudp::utils::concurrent::CompletableFuture;
+use libudp::utils::concurrent::{self, CompletableFuture};
 use std::future::Future;
 use std::io;
 use std::net::IpAddr;
@@ -60,7 +60,66 @@ impl<T: Send + 'static> SocketAction<T> for LookupAction<T> {
         self.future.get()
     }
 
+    fn queue<S, F>(self, success: S, failure: F) -> io::Result<()>
+    where
+        S: FnOnce(T) + 'static,
+        F: FnOnce(io::Error) + 'static,
+    {
+        concurrent::enqueue(async move {
+            match self.future.await {
+                Ok(value) => success(value),
+                Err(error) => failure(error),
+            }
+        })
+    }
+
     fn submit(self) -> impl Future<Output = io::Result<T>> {
         self.future
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn queue() {
+        let (sender, receiver) = mpsc::channel();
+        let pool = ScheduledThreadPoolExecutor::new(1, 64).unwrap();
+        let future = CompletableFuture::new();
+        pool.provide()
+            .execute({
+                let future = future.clone();
+                move || {
+                    let callback = sender.clone();
+                    LookupAction::new(future)
+                        .queue(
+                            move |value| callback.send(value).unwrap(),
+                            |error| panic!("{error}"),
+                        )
+                        .unwrap();
+                    sender.send(0).unwrap();
+                }
+            })
+            .unwrap();
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        thread::spawn(move || future.complete(1));
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+    }
+
+    #[test]
+    fn queue_blocking() {
+        let data = Rc::new(Cell::new(0));
+        let callback = Rc::clone(&data);
+        LookupAction::new(CompletableFuture::completed_future(1))
+            .queue(move |value| callback.set(value), |error| panic!("{error}"))
+            .unwrap();
+        assert_eq!(data.get(), 1);
     }
 }
