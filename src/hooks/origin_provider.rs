@@ -48,8 +48,13 @@ pub struct DefaultOriginProvider {
 }
 
 impl DefaultOriginProvider {
-    /// Creates a [`DefaultOriginProvider`] with the origins of the provided config.
+    /// Creates a [`DefaultOriginProvider`] with the origins and the `rotate` option of the provided config.
     pub fn new(config: &LookupConfig) -> Self {
+        let order = if config.rotate {
+            OriginOrder::Rotational
+        } else {
+            OriginOrder::Sequential
+        };
         Self::with_order(
             config
                 .origins
@@ -57,7 +62,7 @@ impl DefaultOriginProvider {
                 .copied()
                 .map(InetSocketAddress::from)
                 .collect(),
-            OriginOrder::Sequential,
+            order,
         )
     }
 
@@ -111,13 +116,14 @@ impl OriginProvider for DefaultOriginProvider {
 mod tests {
     use super::*;
 
-    fn config() -> LookupConfig {
+    fn config(rotate: bool) -> LookupConfig {
         LookupConfig {
             origins: vec![
                 "192.0.2.1:53".parse().unwrap(),
                 "192.0.2.2:53".parse().unwrap(),
                 "[2001:db8::3]:53".parse().unwrap(),
             ],
+            rotate,
             ..LookupConfig::default()
         }
     }
@@ -128,7 +134,7 @@ mod tests {
 
     #[test]
     fn provides_in_order() {
-        let provider = DefaultOriginProvider::new(&config());
+        let provider = DefaultOriginProvider::new(&config(false));
         let expected = provider.elements();
         assert_eq!(expected.len(), 3);
         assert_eq!(
@@ -140,7 +146,7 @@ mod tests {
 
     #[test]
     fn rotates() {
-        let provider = DefaultOriginProvider::new(&config()).set_order(OriginOrder::Rotational);
+        let provider = DefaultOriginProvider::new(&config(true));
         let first = provider.elements();
         let second = provider.elements();
         let third = provider.elements();
@@ -155,6 +161,18 @@ mod tests {
             ports(&[first[2].clone(), first[0].clone(), first[1].clone()])
         );
         assert_eq!(ports(&fourth), ports(&first));
+    }
+
+    #[test]
+    fn order_from_rotate_option() {
+        assert_eq!(
+            DefaultOriginProvider::new(&config(false)).order(),
+            OriginOrder::Sequential
+        );
+        assert_eq!(
+            DefaultOriginProvider::new(&config(true)).order(),
+            OriginOrder::Rotational
+        );
     }
 
     #[test]
