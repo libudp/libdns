@@ -71,6 +71,7 @@ impl SocketClient {
     pub(crate) fn new(
         session_config: SessionConfig,
         socket_config: SocketConfig,
+        local_address: Option<SocketAddr>,
         tcp_enabled: bool,
         event_pool: Option<ScheduledThreadPoolExecutor>,
     ) -> io::Result<Arc<Self>> {
@@ -80,7 +81,7 @@ impl SocketClient {
             None => ScheduledThreadPoolExecutor::new(1, 64)?,
         };
         let me = Arc::new(OnceLock::new());
-        let udp_channel = bind_udp(&me, &events, &socket_config)?;
+        let udp_channel = bind_udp(&me, &events, &socket_config, local_address)?;
 
         let tcp = if tcp_enabled {
             let pending = Arc::new(Pending::default());
@@ -261,6 +262,7 @@ fn bind_udp(
     me: &Arc<OnceLock<Weak<SocketClient>>>,
     events: &ScheduledThreadPoolExecutor,
     socket_config: &SocketConfig,
+    local_address: Option<SocketAddr>,
 ) -> io::Result<Arc<UdpChannel>> {
     let (sender, ready) = mpsc::channel();
     let bind = |address: SocketAddr| {
@@ -274,8 +276,11 @@ fn bind_udp(
             })
             .build()
     };
-    let manager = bind(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0))
-        .or_else(|_| bind(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0)))?;
+    let manager = match local_address {
+        Some(address) => bind(address)?,
+        None => bind(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0))
+            .or_else(|_| bind(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0)))?,
+    };
     let channel = ready.recv_timeout(BIND_TIMEOUT).map_err(|_| {
         manager.shutdown();
         io::Error::new(
@@ -596,7 +601,7 @@ mod tests {
             default_timeout: timeout,
             ..SessionConfig::default()
         };
-        SocketClient::new(session, SocketConfig::default(), tcp, None).unwrap()
+        SocketClient::new(session, SocketConfig::default(), None, tcp, None).unwrap()
     }
 
     fn lookup(
@@ -641,9 +646,14 @@ mod tests {
                 default_timeout: Some(Duration::from_secs(5)),
                 ..SessionConfig::default()
             };
-            let client =
-                SocketClient::new(session, SocketConfig::default(), false, Some(pool.clone()))
-                    .unwrap();
+            let client = SocketClient::new(
+                session,
+                SocketConfig::default(),
+                None,
+                false,
+                Some(pool.clone()),
+            )
+            .unwrap();
 
             assert_eq!(client.events().shards_total(), 2);
             assert!(lookup(&client, server).is_ok());
