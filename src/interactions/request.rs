@@ -189,6 +189,8 @@ impl Request {
         expected.name.eq_ignore_ascii_case(&question.name)
             && expected.rrtype == question.rrtype
             && expected.rrclass == question.rrclass
+            && (!self.client.socket_config().casing_checks_enabled
+                || expected.name == question.name)
     }
 
     pub(crate) fn execute(self: &Arc<Self>) {
@@ -758,6 +760,22 @@ pub(crate) mod tests {
                 Transport::Udp,
             );
             assert!(!request.is_done());
+        }
+
+        #[test]
+        fn casing() {
+            for checked in [false, true] {
+                let fixture =
+                    Fixture::configured(|_, socket| socket.casing_checks_enabled = checked);
+                let request = fixture.request("ExAmPle.CoM.", Vec::new());
+                request.execute();
+                let id = fixture.channel.written()[0].xid;
+
+                request.handle_response(response(id, "example.com."), Transport::Udp);
+                assert_eq!(request.is_done(), !checked);
+                request.handle_response(response(id, "ExAmPle.CoM."), Transport::Udp);
+                assert!(request.is_done());
+            }
         }
     }
 

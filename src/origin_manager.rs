@@ -142,6 +142,11 @@ impl OriginManager {
         self.client.socket_config().extension_enabled
     }
 
+    /// Used to determine whether or not the case of the name of a query is randomized and checked in the response.
+    pub fn is_casing_checks_enabled(&self) -> bool {
+        self.client.socket_config().casing_checks_enabled
+    }
+
     /// The [`SocketPolicy`] used by this [`OriginManager`] instance.
     pub fn socket_policy(&self) -> SocketPolicy {
         self.client.socket_config().socket_policy

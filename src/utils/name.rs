@@ -149,9 +149,38 @@ pub(crate) fn qualified(name: &str) -> String {
     }
 }
 
+pub(crate) fn randomize_case(name: &str) -> String {
+    let mut bits = vec![0; name.len().div_ceil(8)];
+    rand::fill(&mut bits[..]);
+
+    let mut casing = name.as_bytes().to_vec();
+    let mut start = 0;
+    while start < name.len() {
+        let end = name[start..]
+            .find('.')
+            .map_or(name.len(), |dot| start + dot);
+        // Don't touch labels that carry punycode, so they stay valid for the IDNA conversion.
+        let is_punycode = name[start..end]
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("xn--"));
+        if !is_punycode {
+            for (index, byte) in casing.iter_mut().enumerate().take(end).skip(start) {
+                let flipped = byte.is_ascii_alphabetic() && bits[index / 8] >> (index % 8) & 1 != 0;
+                if flipped {
+                    // Toggle the case bit.
+                    *byte ^= 0x20;
+                }
+            }
+        }
+        start = end + 1;
+    }
+    String::from_utf8(casing).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     fn encoded(name: &str) -> io::Result<Vec<u8>> {
         let mut buf = BytesMut::new();
@@ -160,6 +189,36 @@ mod tests {
 
     fn decoded(bytes: &[u8]) -> io::Result<String> {
         decode(&mut Reader::new(bytes))
+    }
+
+    mod casing {
+        use super::*;
+
+        #[test]
+        fn random() {
+            let name = "abcdefghijklmnopqrstuvwxyz.xn--bcher-kva.example-1.com.";
+            let mut seen = HashSet::new();
+            for _ in 0..16 {
+                let casing = randomize_case(name);
+                assert!(casing.eq_ignore_ascii_case(name));
+                assert!(casing.contains("xn--bcher-kva"));
+                seen.insert(casing);
+            }
+            assert!(seen.len() > 1);
+        }
+
+        #[test]
+        fn ascii_only() {
+            for _ in 0..16 {
+                assert_eq!(8, randomize_case("1-2.3_4.").len());
+                let idn = randomize_case("bücher.example");
+                assert_eq!("bücher.example".to_lowercase(), idn.to_lowercase());
+                assert!(idn.starts_with(['b', 'B']));
+            }
+            for (name, expected) in [("", ""), (".", ".")] {
+                assert_eq!(expected, randomize_case(name));
+            }
+        }
     }
 
     mod wire {

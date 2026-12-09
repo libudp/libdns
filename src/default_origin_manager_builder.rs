@@ -248,6 +248,17 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
+    /// Sets whether or not the case of the name of a query is randomized and checked in the response.
+    ///
+    /// Some origins do not keep the case of the name in their responses. Queries to these will time out if this is
+    /// enabled.
+    ///
+    /// Default: `false`
+    pub fn set_casing_checks_enabled(mut self, enable: bool) -> Self {
+        self.socket.casing_checks_enabled = enable;
+        self
+    }
+
     /// Configure the socket policy.
     ///
     /// This will decide whether the lookups share one socket or each lookup uses a socket of its own.
