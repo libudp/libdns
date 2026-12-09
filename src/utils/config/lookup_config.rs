@@ -15,18 +15,20 @@
  */
 
 use crate::utils::lookups::lookup_policy::LookupPolicy;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::path::Path;
+use std::{env, fs, io};
 
 pub(crate) const DNS_PORT: u16 = 53;
 
-/// The lookup configuration: the origins and the search domains.
+/// The lookup configuration of the system: the name servers, the search domains and the options of `resolv.conf`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LookupConfig {
-    /// The addresses of the name servers.
+    /// The addresses of the name servers (`nameserver`).
     pub origins: Vec<SocketAddr>,
-    /// The search list for host name lookup.
+    /// The search list for host name lookup (`search` or `domain`).
     pub search: Vec<String>,
-    /// The number of dots which must appear in a name before an initial absolute query will be made.
+    /// The number of dots which must appear in a name before an initial absolute query will be made (`ndots`).
     pub ndots: u32,
 }
 
@@ -41,16 +43,74 @@ impl Default for LookupConfig {
 }
 
 impl LookupConfig {
-    /// Creates the [`LookupConfig`] that is used by default, which asks public name servers.
+    /// Creates the [`LookupConfig`] of the system.
+    ///
+    /// On Windows the name servers of the network adapters are used, on other systems `/etc/resolv.conf`. The
+    /// options of the `RES_OPTIONS` environment variable are applied. If no name server is found, public name
+    /// servers are used.
     pub fn system() -> Self {
-        Self {
-            origins: public_origins(LookupPolicy::detect()),
-            ..Self::default()
+        let mut config = system_config();
+        if let Ok(options) = env::var("RES_OPTIONS") {
+            config.apply_options(options.split_whitespace());
+        }
+        if config.origins.is_empty() {
+            let policy = LookupPolicy::detect();
+            log::warn!(
+                "Using the fallback name servers for {policy:?} due to the missing configuration"
+            );
+            config.origins = fallback_origins(policy);
+        }
+        config
+    }
+
+    /// Creates a [`LookupConfig`] from the `resolv.conf` file at the provided path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file could not be read.
+    pub fn read(path: impl AsRef<Path>) -> io::Result<Self> {
+        Ok(Self::parse(&String::from_utf8_lossy(&fs::read(path)?)))
+    }
+
+    /// Creates a [`LookupConfig`] from the content of a `resolv.conf` file. Lines that are not valid are ignored.
+    pub fn parse(content: &str) -> Self {
+        let mut config = Self::default();
+        for line in content.lines() {
+            let line = line.trim();
+            if line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+
+            let mut words = line.split_whitespace();
+            match words.next() {
+                Some("nameserver") => {
+                    config
+                        .origins
+                        .extend(words.next().and_then(parse_nameserver));
+                }
+                Some("search") => config.search = words.map(str::to_owned).collect(),
+                Some("domain") => {
+                    config.search = words.next().map(str::to_owned).into_iter().collect()
+                }
+                Some("options") => config.apply_options(words),
+                _ => {}
+            }
+        }
+        config
+    }
+
+    fn apply_options<'a>(&mut self, options: impl IntoIterator<Item = &'a str>) {
+        for option in options {
+            if let Some(("ndots", value)) = option.split_once(':') {
+                if let Ok(value) = value.parse() {
+                    self.ndots = value;
+                }
+            }
         }
     }
 }
 
-fn public_origins(policy: LookupPolicy) -> Vec<SocketAddr> {
+fn fallback_origins(policy: LookupPolicy) -> Vec<SocketAddr> {
     let addresses: [IpAddr; 2] = if policy.prefers_ipv6() {
         [
             IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888)),
@@ -65,21 +125,218 @@ fn public_origins(policy: LookupPolicy) -> Vec<SocketAddr> {
         .collect()
 }
 
+fn parse_nameserver(address: &str) -> Option<SocketAddr> {
+    let (address, zone) = match address.split_once('%') {
+        Some((address, zone)) => (address, Some(zone)),
+        None => (address, None),
+    };
+    match address.parse::<IpAddr>().ok()? {
+        IpAddr::V6(address) => {
+            let scope = zone.map_or(Some(0), |zone| zone.parse().ok())?;
+            Some(SocketAddr::V6(SocketAddrV6::new(
+                address, DNS_PORT, 0, scope,
+            )))
+        }
+        address => Some(SocketAddr::new(address, DNS_PORT)),
+    }
+}
+
+#[cfg(not(windows))]
+fn system_config() -> LookupConfig {
+    const PATH: &str = "/etc/resolv.conf";
+    LookupConfig::read(PATH).unwrap_or_else(|error| {
+        log::warn!("Failed to read {PATH}: {error}");
+        LookupConfig::default()
+    })
+}
+
+#[cfg(windows)]
+fn system_config() -> LookupConfig {
+    LookupConfig {
+        origins: windows::origins(),
+        ..LookupConfig::default()
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
+        GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
+    };
+
+    pub(super) fn origins() -> Vec<SocketAddr> {
+        let flags = GAA_FLAG_SKIP_UNICAST
+            | GAA_FLAG_SKIP_ANYCAST
+            | GAA_FLAG_SKIP_MULTICAST
+            | GAA_FLAG_SKIP_FRIENDLY_NAME;
+        // The size that Microsoft recommends for the first call of `GetAdaptersAddresses`.
+        let mut size: u32 = 15 * 1024;
+        let mut buffer: Vec<u64> = Vec::new();
+        // The buffer is made bigger up to three times if the adapters do not fit in it.
+        for _ in 0..3 {
+            buffer.resize((size as usize).div_ceil(8), 0);
+            let adapters = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            // SAFETY: the buffer is at least `size` bytes long and aligned for the adapters
+            match unsafe {
+                GetAdaptersAddresses(
+                    u32::from(AF_UNSPEC),
+                    flags,
+                    ptr::null(),
+                    adapters,
+                    &mut size,
+                )
+            } {
+                // SAFETY: the buffer has the list of adapters now, and lives as long as the list is read
+                ERROR_SUCCESS => return unsafe { collect(adapters) },
+                ERROR_BUFFER_OVERFLOW => continue,
+                _ => break,
+            }
+        }
+        Vec::new()
+    }
+
+    unsafe fn collect(mut adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<SocketAddr> {
+        let mut origins = Vec::new();
+        while let Some(current) = unsafe { adapter.as_ref() } {
+            if current.OperStatus == IfOperStatusUp {
+                for address in unsafe { dns_servers_of(current) } {
+                    if !origins.contains(&address) {
+                        origins.push(address);
+                    }
+                }
+            }
+            adapter = current.Next;
+        }
+        origins
+    }
+
+    unsafe fn dns_servers_of(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Vec<SocketAddr> {
+        let mut servers = Vec::new();
+        let mut server = adapter.FirstDnsServerAddress;
+        while let Some(entry) = unsafe { server.as_ref() } {
+            let address = unsafe { socket_address(entry.Address.lpSockaddr) };
+            servers.extend(address.filter(|address| !is_placeholder(address)));
+            server = entry.Next;
+        }
+        servers
+    }
+
+    unsafe fn socket_address(address: *const SOCKADDR) -> Option<SocketAddr> {
+        match unsafe { address.as_ref() }?.sa_family {
+            AF_INET => {
+                let address = unsafe { &*address.cast::<SOCKADDR_IN>() };
+                let octets = unsafe { address.sin_addr.S_un.S_addr }.to_ne_bytes();
+                Some(SocketAddr::new(
+                    Ipv4Addr::from(octets).into(),
+                    super::DNS_PORT,
+                ))
+            }
+            AF_INET6 => {
+                let address = unsafe { &*address.cast::<SOCKADDR_IN6>() };
+                let octets = unsafe { address.sin6_addr.u.Byte };
+                let scope = unsafe { address.Anonymous.sin6_scope_id };
+                Some(SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::from(octets),
+                    super::DNS_PORT,
+                    0,
+                    scope,
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    fn is_placeholder(address: &SocketAddr) -> bool {
+        matches!(address, SocketAddr::V6(address) if address.ip().segments()[0] & 0xffc0 == 0xfec0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn address(address: &str) -> SocketAddr {
+        address.parse().unwrap()
+    }
+
+    const FILE: &str = "\
+# generated by NetworkManager
+; another comment
+search lan.example
+nameserver 192.0.2.1
+nameserver 2001:db8::1   # trailing words are ignored
+nameserver fe80::1%2
+nameserver fe80::2%eth0
+nameserver not-an-address
+nameserver
+sortlist 130.155.160.0/255.255.240.0
+options ndots:2 timeout:3
+options attempts:4 rotate edns0 timeout:soon
+";
+
     #[test]
-    fn public_name_servers() {
-        let config = LookupConfig::system();
-        assert_eq!(config.origins.len(), 2);
-        assert!(
-            config
-                .origins
-                .iter()
-                .all(|origin| origin.port() == DNS_PORT)
+    fn origins_in_order() {
+        let config = LookupConfig::parse(FILE);
+        assert_eq!(
+            config.origins,
+            [
+                address("192.0.2.1:53"),
+                address("[2001:db8::1]:53"),
+                address("[fe80::1%2]:53"),
+            ]
         );
-        assert!(config.search.is_empty());
+    }
+
+    #[test]
+    fn reads_every_options_line() {
+        let config = LookupConfig::parse(FILE);
+        assert_eq!(config.ndots, 2);
+        assert_eq!(config.search, ["lan.example"]);
+    }
+
+    #[test]
+    fn defaults() {
+        let config = LookupConfig::parse("# nothing\n");
+        assert_eq!(config, LookupConfig::default());
         assert_eq!(config.ndots, 1);
+        assert!(config.origins.is_empty() && config.search.is_empty());
+    }
+
+    #[test]
+    fn last_search_wins() {
+        let search = |content| LookupConfig::parse(content).search;
+        assert_eq!(
+            search("search a.example b.example\n"),
+            ["a.example", "b.example"]
+        );
+        assert_eq!(
+            search("search a.example\nsearch b.example c.example\n"),
+            ["b.example", "c.example"]
+        );
+        assert_eq!(search("domain a.example\n"), ["a.example"]);
+        assert_eq!(
+            search("search a.example\ndomain b.example\n"),
+            ["b.example"]
+        );
+        assert_eq!(
+            search("domain b.example\nsearch a.example\n"),
+            ["a.example"]
+        );
+        assert!(search("domain\n").is_empty());
+    }
+
+    #[test]
+    fn res_options() {
+        let mut config = LookupConfig::parse("options ndots:2\n");
+        config.apply_options("ndots:5 rotate".split_whitespace());
+        assert_eq!(config.ndots, 5);
     }
 }
