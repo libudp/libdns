@@ -117,6 +117,11 @@ impl OriginManager {
         self.client.session_config().merge_limit
     }
 
+    /// Used to determine whether or not a query is retried over TCP when it times out.
+    pub fn is_retry_on_timeout(&self) -> bool {
+        self.client.socket_config().retry_on_timeout
+    }
+
     /// Size of the read buffer in bytes.
     pub fn max_buffer_size(&self) -> u16 {
         self.client.socket_config().max_buffer_size

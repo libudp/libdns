@@ -140,6 +140,12 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
+    /// Whether a query should be retried over TCP when it times out.
+    pub fn set_request_timeout_retry(mut self, enable: bool) -> Self {
+        self.socket.retry_on_timeout = enable;
+        self
+    }
+
     /// Sets the [`AddressCacheView`] that should be used to cache the addresses.
     ///
     /// The times of [`set_required_range`](Self::set_required_range) and

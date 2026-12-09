@@ -521,6 +521,7 @@ fn builder_settings() {
         .set_extension_enabled(false)
         .set_early_enabled(true)
         .set_deep_lookup_enabled(false)
+        .set_request_timeout_retry(true)
         .set_merge_limit(5)
         .build()
         .unwrap();
@@ -533,6 +534,7 @@ fn builder_settings() {
     assert!(!manager.is_extension_enabled());
     assert!(manager.is_early_enabled());
     assert!(!manager.is_deep_lookup_enabled());
+    assert!(manager.is_retry_on_timeout());
     assert_eq!(manager.merge_limit(), 5);
     assert_eq!(
         manager.lookup_policy(),
