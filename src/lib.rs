@@ -48,6 +48,7 @@ pub use utils::cache::global_cache_view::GlobalCacheView;
 pub use utils::cache::origin_cache_view::OriginCacheView;
 pub use utils::config::lookup_config::LookupConfig;
 pub use utils::lookups::lookup_policy::LookupPolicy;
+pub use utils::socket_policy::SocketPolicy;
 
 /// The entities of a DNS message, and utilities for names and addresses.
 pub mod dns {

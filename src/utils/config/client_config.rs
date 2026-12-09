@@ -15,6 +15,7 @@
  */
 
 use crate::utils::lookups::lookup_policy::LookupPolicy;
+use crate::utils::socket_policy::SocketPolicy;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,11 +56,13 @@ pub(crate) struct SocketConfig {
     pub(crate) retry_on_timeout: bool,
     pub(crate) max_buffer_size: u16,
     pub(crate) extension_enabled: bool,
+    pub(crate) socket_policy: SocketPolicy,
 }
 
 impl Default for SocketConfig {
     fn default() -> Self {
         Self {
+            socket_policy: SocketPolicy::All,
             retry_on_timeout: false,
             max_buffer_size: 4096,
             extension_enabled: true,

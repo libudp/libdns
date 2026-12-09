@@ -32,6 +32,7 @@ use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
 use crate::utils::config::lookup_config::LookupConfig;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
+use crate::utils::socket_policy::SocketPolicy;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
 use log::debug;
 use std::io;
@@ -244,6 +245,16 @@ impl DefaultOriginManagerBuilder {
     /// Default: `true`
     pub fn set_extension_enabled(mut self, enable: bool) -> Self {
         self.socket.extension_enabled = enable;
+        self
+    }
+
+    /// Configure the socket policy.
+    ///
+    /// This will decide whether the lookups share one socket or each lookup uses a socket of its own.
+    ///
+    /// Default: [`SocketPolicy::All`]
+    pub fn set_socket_policy(mut self, policy: SocketPolicy) -> Self {
+        self.socket.socket_policy = policy;
         self
     }
 

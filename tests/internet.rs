@@ -173,6 +173,21 @@ fn tcp_fallback() {
 
 #[test]
 #[ignore = "needs the internet"]
+fn without_shared_socket() {
+    let manager = builder(GOOGLE)
+        .set_socket_policy(libudp_dns::SocketPolicy::None)
+        .build()
+        .unwrap();
+    for host in ["example.com", "example.org", "example.net"] {
+        let addresses = manager.retrieve_all_by_name(host).complete().unwrap();
+        println!("{host} = {addresses:?}");
+        assert!(!addresses.is_empty());
+    }
+    finish(manager);
+}
+
+#[test]
+#[ignore = "needs the internet"]
 fn from_root_servers() {
     let manager = builder(ROOT)
         .set_deep_lookup_enabled(false)
