@@ -22,8 +22,8 @@ use libudp_dns::{
     ConnectionListener, DefaultElementProvider, DefaultOriginManagerBuilder, LookupConfig,
     LookupPolicy, OriginManager, OriginOrder, Work,
 };
-use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -34,24 +34,60 @@ struct Server {
     queries: Arc<AtomicUsize>,
 }
 
+type Handler = dyn Fn(&Message, bool) -> Option<Message> + Send + Sync;
+
 impl Server {
-    fn start(handler: impl Fn(&Message) -> Option<Message> + Send + 'static) -> Self {
+    fn start(
+        tcp: bool,
+        handler: impl Fn(&Message, bool) -> Option<Message> + Send + Sync + 'static,
+    ) -> Self {
+        let handler: Arc<Handler> = Arc::new(handler);
         let queries = Arc::new(AtomicUsize::new(0));
-        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (udp, listener) = (0..50)
+            .find_map(|_| {
+                let udp = UdpSocket::bind("127.0.0.1:0").ok()?;
+                let port = udp.local_addr().ok()?.port();
+                let listener = if tcp {
+                    TcpListener::bind(("127.0.0.1", port)).ok()
+                } else {
+                    None
+                };
+                (!tcp || listener.is_some()).then_some((udp, listener))
+            })
+            .unwrap();
         let address = udp.local_addr().unwrap();
 
-        let counter = queries.clone();
+        let (handler_udp, queries_udp) = (handler.clone(), queries.clone());
         thread::spawn(move || {
             let mut buffer = [0; 4096];
             while let Ok((length, client)) = udp.recv_from(&mut buffer) {
-                counter.fetch_add(1, Ordering::SeqCst);
-                if let Some(response) = handler(&read_query(&buffer[..length])) {
+                queries_udp.fetch_add(1, Ordering::SeqCst);
+                if let Some(response) = handler_udp(&read_query(&buffer[..length]), false) {
                     let mut reply = BytesMut::new();
                     response.encode(&mut reply).unwrap();
                     udp.send_to(&reply, client).unwrap();
                 }
             }
         });
+        if let Some(listener) = listener {
+            let queries_tcp = queries.clone();
+            thread::spawn(move || {
+                while let Ok((mut stream, _)) = listener.accept() {
+                    let mut length = [0; 2];
+                    stream.read_exact(&mut length).unwrap();
+                    let mut query = vec![0; usize::from(u16::from_be_bytes(length))];
+                    stream.read_exact(&mut query).unwrap();
+                    queries_tcp.fetch_add(1, Ordering::SeqCst);
+                    if let Some(response) = handler(&read_query(&query), true) {
+                        let mut reply = BytesMut::new();
+                        response.encode(&mut reply).unwrap();
+                        let length = u16::try_from(reply.len()).unwrap();
+                        stream.write_all(&length.to_be_bytes()).unwrap();
+                        stream.write_all(&reply).unwrap();
+                    }
+                }
+            });
+        }
         Self { address, queries }
     }
 
@@ -89,8 +125,10 @@ fn a(name: &str, address: Ipv4Addr) -> Record {
     record(name, RData::A(address), RecordType::A)
 }
 
-fn answer(table: &'static [(&'static str, Ipv4Addr)]) -> impl Fn(&Message) -> Option<Message> {
-    move |query| {
+fn answer(
+    table: &'static [(&'static str, Ipv4Addr)],
+) -> impl Fn(&Message, bool) -> Option<Message> {
+    move |query, _| {
         let mut message = response(query);
         let question = &query.questions[0];
         if question.rrtype == RecordType::A {
@@ -132,7 +170,7 @@ fn question(name: &str, rrtype: RecordType) -> Question {
 
 #[test]
 fn retrieves_and_caches() -> io::Result<()> {
-    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
     let manager = builder(&server).build()?;
 
     assert_eq!(
@@ -156,7 +194,7 @@ fn retrieves_and_caches() -> io::Result<()> {
 
 #[test]
 fn additional_records_skip_cache() -> io::Result<()> {
-    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
     let manager = builder(&server).build()?;
     let additional_records = [Record::opt(1232, 0, 0, 0, Vec::new())];
 
@@ -175,7 +213,7 @@ fn additional_records_skip_cache() -> io::Result<()> {
 
 #[test]
 fn known_hosts() -> io::Result<()> {
-    let server = Server::start(answer(&[]));
+    let server = Server::start(false, answer(&[]));
     let manager = builder(&server)
         .set_element_provider(Arc::new(DefaultElementProvider::parse(
             "10.0.0.5 db.internal\n",
@@ -198,7 +236,7 @@ fn known_hosts() -> io::Result<()> {
 
 #[test]
 fn missing_host() {
-    let server = Server::start(|query| {
+    let server = Server::start(false, |query, _| {
         let mut message = response(query);
         message.rcode = ResponseCode::NXDOMAIN;
         message.authoritative = true;
@@ -239,7 +277,7 @@ fn missing_host() {
 
 #[test]
 fn silent_server() {
-    let server = Server::start(|_| None);
+    let server = Server::start(false, |_, _| None);
     let manager = builder(&server)
         .set_default_timeout(Duration::from_millis(300))
         .build()
@@ -266,7 +304,7 @@ fn records() {
         RecordType::MX,
     );
     let answer = mx.clone();
-    let server = Server::start(move |query| {
+    let server = Server::start(false, move |query, _| {
         let mut message = response(query);
         message.answers = vec![answer.clone()];
         Some(message)
@@ -284,7 +322,7 @@ fn records() {
 
 #[test]
 fn plain_query() -> io::Result<()> {
-    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
     let manager = builder(&server).build()?;
 
     let received = manager
@@ -311,7 +349,7 @@ fn safe_only() -> io::Result<()> {
         ("public.example.", Ipv4Addr::new(8, 8, 8, 8)),
         ("private.example.", Ipv4Addr::new(10, 0, 0, 1)),
     ];
-    let server = Server::start(answer(&TABLE));
+    let server = Server::start(false, answer(&TABLE));
     let manager = builder(&server).build()?;
 
     assert_eq!(
@@ -335,13 +373,34 @@ fn safe_only() -> io::Result<()> {
 }
 
 #[test]
-fn truncated() {
-    let server = Server::start(|query| {
+fn tcp_after_truncation() {
+    let server = Server::start(true, |query, tcp| {
+        let mut message = response(query);
+        if tcp {
+            message.answers = vec![a("example.com.", EXAMPLE)];
+        } else {
+            message.truncated = true;
+        }
+        Some(message)
+    });
+    let manager = builder(&server).build().unwrap();
+
+    assert_eq!(
+        manager.retrieve_by_name("example.com").complete().unwrap(),
+        IpAddr::V4(EXAMPLE)
+    );
+    assert_eq!(server.queries(), 2);
+    manager.shutdown_now();
+}
+
+#[test]
+fn tcp_off() {
+    let server = Server::start(true, |query, _| {
         let mut message = response(query);
         message.truncated = true;
         Some(message)
     });
-    let manager = builder(&server).build().unwrap();
+    let manager = builder(&server).set_tcp_enabled(false).build().unwrap();
 
     assert!(manager.retrieve_by_name("example.com").complete().is_err());
     assert_eq!(server.queries(), 1);
@@ -363,7 +422,7 @@ impl ConnectionListener for Recorder {
 
 #[test]
 fn tells_listeners() {
-    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
     let log = Arc::new(Mutex::new(Vec::new()));
     let written = Arc::clone(&log);
     let manager = builder(&server)
@@ -389,7 +448,7 @@ fn tells_listeners() {
 
 #[test]
 fn event_pool() {
-    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
     let pool = ScheduledThreadPoolExecutor::new(2, 64).unwrap();
     let manager = builder(&server)
         .set_event_pool(pool.clone())
@@ -415,7 +474,7 @@ fn event_pool() {
 
 #[test]
 fn builder_settings() {
-    let server = Server::start(answer(&[]));
+    let server = Server::start(false, answer(&[]));
     let manager = builder(&server)
         .set_default_timeout(Duration::from_secs(3))
         .set_search(vec![
@@ -449,7 +508,7 @@ fn builder_settings() {
 
 #[test]
 fn config_defaults() {
-    let server = Server::start(answer(&[]));
+    let server = Server::start(false, answer(&[]));
     let config = LookupConfig {
         origins: vec![server.address],
         search: vec!["lan".to_owned()],
@@ -500,7 +559,7 @@ fn shuffles_system_origins() {
 
 #[test]
 fn zero_timeout() {
-    let server = Server::start(answer(&[]));
+    let server = Server::start(false, answer(&[]));
     let manager = builder(&server)
         .set_default_timeout(Duration::ZERO)
         .build()
@@ -511,7 +570,7 @@ fn zero_timeout() {
 
 #[test]
 fn bad_settings() {
-    let server = Server::start(answer(&[]));
+    let server = Server::start(false, answer(&[]));
 
     let zero = builder(&server).set_max_buffer_size(0).build();
     assert_eq!(
@@ -530,7 +589,7 @@ fn bad_settings() {
 
 #[test]
 fn closing() {
-    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
     let manager: OriginManager = builder(&server).build().unwrap();
     manager.retrieve_by_name("example.com").complete().unwrap();
     assert!(!manager.address_cache().is_empty());

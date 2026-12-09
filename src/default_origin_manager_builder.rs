@@ -84,6 +84,7 @@ struct HookSettings {
 /// Used to create new [`OriginManager`] instances.
 pub struct DefaultOriginManagerBuilder {
     lookup_config: Option<LookupConfig>,
+    tcp_enabled: bool,
     event_pool: Option<ScheduledThreadPoolExecutor>,
     socket: SocketConfig,
     session: SessionSettings,
@@ -104,6 +105,7 @@ impl DefaultOriginManagerBuilder {
     pub fn new() -> Self {
         Self {
             lookup_config: None,
+            tcp_enabled: true,
             event_pool: None,
             socket: SocketConfig::default(),
             session: SessionSettings::default(),
@@ -117,6 +119,12 @@ impl DefaultOriginManagerBuilder {
     /// Default: [`LookupConfig::system`]
     pub fn set_lookup_config(mut self, config: LookupConfig) -> Self {
         self.lookup_config = Some(config);
+        self
+    }
+
+    /// Whether truncated responses are asked again over TCP. On by default.
+    pub fn set_tcp_enabled(mut self, enable: bool) -> Self {
+        self.tcp_enabled = enable;
         self
     }
 
@@ -308,8 +316,12 @@ impl DefaultOriginManagerBuilder {
         let origin_provider = self.create_origin_provider(&lookup);
         let session_config = self.create_session_config(lookup, policy);
 
-        let client =
-            SocketClient::new(session_config, self.socket.clone(), self.event_pool.take())?;
+        let client = SocketClient::new(
+            session_config,
+            self.socket.clone(),
+            self.tcp_enabled,
+            self.event_pool.take(),
+        )?;
         let requester = Requester::new(
             client.clone(),
             element_provider,

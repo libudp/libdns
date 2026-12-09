@@ -21,6 +21,7 @@ use crate::hooks::connection_listener::ConnectionListener;
 use crate::hooks::default_element_provider::DefaultElementProvider;
 use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::DefaultOriginProvider;
+use crate::interactions::request::Transport;
 use crate::interactions::request::tests::Fixture;
 use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::origin_cache_view::OriginCacheView;
@@ -101,7 +102,7 @@ impl Setup {
             .manager
             .request(server, query.xid)
             .unwrap();
-        request.handle_response(response);
+        request.handle_response(response, Transport::Udp);
     }
 
     fn names(&self) -> Vec<(String, RecordType)> {

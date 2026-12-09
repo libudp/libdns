@@ -23,6 +23,7 @@ settings for the sockets, the caches, the lookups and the hooks it wants to use:
 
 * `set_lookup_config` - Choose the name servers, the search domains and the options to start from, which is the
   `resolv.conf` of the system by default
+* `set_tcp_enabled` - Choose whether a query that was cut off falls back to TCP
 * `set_default_timeout` and `set_max_query_count` - Choose how long a query may take, and how many queries a single
   lookup may send
 * `set_lookup_policy` - Choose which IP versions are looked up and preferred

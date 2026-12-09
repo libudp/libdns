@@ -25,6 +25,7 @@ use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
 use libudp::utils::concurrent::{CompletableFuture, Outcome};
 use log::{debug, warn};
+use std::fmt;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -32,10 +33,31 @@ use std::time::Duration;
 
 const IDENTIFY_BACKOFF: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Transport {
+    Udp,
+    Tcp,
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Udp => "UDP",
+            Self::Tcp => "TCP",
+        })
+    }
+}
+
 pub(crate) trait Channel: Send + Sync {
+    fn transport(&self) -> Transport;
+
     fn write(&self, address: SocketAddr, message: &Message) -> io::Result<()>;
 
     fn schedule(&self, delay: Duration, task: Box<dyn FnOnce() + Send>);
+
+    fn attach(&self, request: Arc<Request>);
+
+    fn close(&self);
 }
 
 pub(crate) trait Client: Send + Sync {
@@ -50,7 +72,15 @@ pub(crate) trait Client: Send + Sync {
     fn release(&self, _channel: &Arc<dyn Channel>) {}
 
     fn execute(&self, task: Box<dyn FnOnce() + Send>);
+
+    fn is_tcp_enabled(&self) -> bool;
+
+    fn connect(&self, address: SocketAddr, on_connected: OnConnected);
 }
+
+pub(crate) type OnConnected = Box<dyn FnOnce(io::Result<Arc<dyn Channel>>) + Send>;
+
+type Fallback = Box<dyn FnOnce(io::Error) + Send>;
 
 pub(crate) struct Request {
     client: Arc<dyn Client>,
@@ -74,7 +104,8 @@ impl Request {
         result: CompletableFuture<InteractionCallbackResponse>,
         listener: Chain,
     ) -> Arc<Self> {
-        let payload_size = Self::payload_size(client.as_ref(), &additional_records);
+        let payload_size =
+            Self::payload_size(client.as_ref(), channel.as_ref(), &additional_records);
         Arc::new(Self {
             client,
             channel,
@@ -88,12 +119,16 @@ impl Request {
         })
     }
 
-    fn payload_size(client: &dyn Client, additional_records: &[Record]) -> Option<u16> {
+    fn payload_size(
+        client: &dyn Client,
+        channel: &dyn Channel,
+        additional_records: &[Record],
+    ) -> Option<u16> {
         let config = client.socket_config();
-        let size = if config.extension_enabled {
-            config.max_buffer_size
-        } else {
+        let size = if channel.transport() == Transport::Tcp || !config.extension_enabled {
             0
+        } else {
+            config.max_buffer_size
         };
         // Only add the extra OPT record if there is not already one. This is required as only one is allowed
         // - https://datatracker.ietf.org/doc/html/rfc6891#section-6.1.1
@@ -115,7 +150,20 @@ impl Request {
         }
     }
 
-    pub(crate) fn handle_response(self: &Arc<Self>, response: InteractionCallbackResponse) {
+    pub(crate) fn handle_response(
+        self: &Arc<Self>,
+        response: InteractionCallbackResponse,
+        received_over: Transport,
+    ) {
+        // Check if the response was truncated and a fallback to TCP is possible.
+        let truncated = received_over == Transport::Udp && response.message().truncated;
+        if truncated && self.can_reconnect() {
+            let this = Arc::clone(self);
+            self.reconnect(Box::new(move |_| {
+                this.handle_response(response, Transport::Tcp)
+            }));
+            return;
+        }
         if self.is_expected(&response) {
             self.result.complete(response);
         }
@@ -148,6 +196,7 @@ impl Request {
             self.id.get().is_none(),
             "Cannot execute packet more than once"
         );
+        let transport = self.channel.transport();
         let Some(id) = self
             .client
             .manager()
@@ -157,7 +206,7 @@ impl Request {
             let error =
                 io::Error::other(format!("Failed to get id for question {:?}", self.question));
             WorkTask::new(self.listener.clone()).on_request(self.address, Err(&error));
-            self.on_failure("Failed to send packet", Some(error));
+            self.on_failure(&format!("Failed to send {transport} packet"), Some(error));
             return;
         };
         self.id.set(id).ok();
@@ -168,7 +217,7 @@ impl Request {
             .when_complete(move |outcome| this.on_complete(outcome));
 
         debug!(
-            "Sending packet with id {id} to {}: {:?}",
+            "Sending {transport} packet with id {id} to {}: {:?}",
             self.address, self.question
         );
         match self.channel.write(self.address, &self.create_message(id)) {
@@ -178,7 +227,7 @@ impl Request {
             }
             Err(error) => {
                 WorkTask::new(self.listener.clone()).on_request(self.address, Err(&error));
-                self.on_failure("Failed to send packet", Some(error));
+                self.on_failure(&format!("Failed to send {transport} packet"), Some(error));
             }
         };
     }
@@ -250,12 +299,99 @@ impl Request {
         )
     }
 
+    fn can_reconnect(&self) -> bool {
+        self.client.is_tcp_enabled() && self.channel.transport() == Transport::Udp
+    }
+
+    fn reconnect(self: &Arc<Self>, fallback: Fallback) {
+        let this = Arc::clone(self);
+        self.client.connect(
+            self.address,
+            Box::new(move |connected| match connected {
+                Ok(channel) => this.handle_reconnect(channel, fallback),
+                Err(error) => {
+                    // TCP fallback failed, just use the truncated response or error.
+                    debug!(
+                        "Encountered exception trying to fallback to TCP for id {:?} to {}: {error}",
+                        this.id.get(),
+                        this.address
+                    );
+                    fallback(error);
+                }
+            }),
+        );
+    }
+
+    fn handle_reconnect(self: &Arc<Self>, tcp_channel: Arc<dyn Channel>, fallback: Fallback) {
+        let tcp_result = CompletableFuture::new();
+        let tcp_request = Self::new(
+            Arc::clone(&self.client),
+            Arc::clone(&tcp_channel),
+            self.address,
+            self.question.clone(),
+            self.additional_records.clone(),
+            tcp_result.clone(),
+            Arc::clone(&self.listener),
+        );
+        tcp_channel.attach(Arc::clone(&tcp_request));
+
+        let this = Arc::clone(self);
+        let tcp_response = tcp_result.clone();
+        tcp_result.when_complete(move |_| {
+            match tcp_response.get() {
+                Ok(response) => this.handle_response(response, Transport::Tcp),
+                // TCP fallback failed, just use the truncated response or error.
+                Err(error) => fallback(error),
+            }
+            tcp_channel.close();
+        });
+        tcp_request.execute();
+    }
+
     pub(crate) fn on_failure(&self, message: &str, error: Option<io::Error>) -> bool {
         if self.result.is_done() {
             return false;
         }
         self.result
             .complete_exceptionally(io::Error::other(ContextError::new(message, error)))
+    }
+
+    pub(crate) fn handle_fallback_response(
+        self: &Arc<Self>,
+        response: InteractionCallbackResponse,
+    ) {
+        let id = response.message().xid;
+        debug!(
+            "Received a TCP packet with id {id} from {:?}: {response:?}",
+            response.remote_address()
+        );
+        match self.client.manager().request(self.address, id) {
+            Some(request) if request.is_done() => debug!(
+                "Received a TCP packet with id {id} from {} for a query that already timed out or was cancelled",
+                self.address
+            ),
+            Some(request) if Arc::ptr_eq(&request, self) => {
+                self.handle_response(response, Transport::Tcp)
+            }
+            _ => {
+                self.on_failure("Received TCP packet with unexpected id", None);
+                debug!(
+                    "Received a TCP packet with an unknown id {id} from {}",
+                    self.address
+                );
+            }
+        }
+    }
+
+    pub(crate) fn on_fallback_failure(&self, error: io::Error) {
+        let detail = error.to_string();
+        if self.on_failure("Failed to handle TCP fallback", Some(error)) {
+            debug!(
+                "Encountered exception trying to handle TCP packet with id {:?} from {}: {detail}",
+                self.id.get(),
+                self.address
+            );
+        }
     }
 }
 
@@ -270,16 +406,22 @@ pub(crate) mod tests {
     type Task = Box<dyn FnOnce() + Send>;
 
     pub(crate) struct FakeChannel {
+        pub(crate) transport: Transport,
         pub(crate) writes: Mutex<Vec<(SocketAddr, Message)>>,
         pub(crate) tasks: Mutex<Vec<(Duration, Task)>>,
+        pub(crate) attached: Mutex<Vec<Arc<Request>>>,
+        pub(crate) closed: AtomicBool,
         pub(crate) failing: AtomicBool,
     }
 
     impl FakeChannel {
-        pub(crate) fn new() -> Arc<Self> {
+        pub(crate) fn new(transport: Transport) -> Arc<Self> {
             Arc::new(Self {
+                transport,
                 writes: Mutex::new(Vec::new()),
                 tasks: Mutex::new(Vec::new()),
+                attached: Mutex::new(Vec::new()),
+                closed: AtomicBool::new(false),
                 failing: AtomicBool::new(false),
             })
         }
@@ -300,9 +442,17 @@ pub(crate) mod tests {
                 task();
             }
         }
+
+        pub(crate) fn request(&self) -> Arc<Request> {
+            self.attached.lock().unwrap()[0].clone()
+        }
     }
 
     impl Channel for FakeChannel {
+        fn transport(&self) -> Transport {
+            self.transport
+        }
+
         fn write(&self, address: SocketAddr, message: &Message) -> io::Result<()> {
             if self.failing.load(Ordering::SeqCst) {
                 return Err(io::Error::other("write failed"));
@@ -314,14 +464,31 @@ pub(crate) mod tests {
         fn schedule(&self, delay: Duration, task: Task) {
             self.tasks.lock().unwrap().push((delay, task));
         }
+
+        fn attach(&self, request: Arc<Request>) {
+            self.attached.lock().unwrap().push(request);
+        }
+
+        fn close(&self) {
+            self.closed.store(true, Ordering::SeqCst);
+        }
     }
 
     pub(crate) struct FakeClient {
         pub(crate) manager: ConnectionManager,
         pub(crate) session: SessionConfig,
         pub(crate) socket: SocketConfig,
+        pub(crate) tcp: bool,
+        pub(crate) connects: Mutex<Vec<OnConnected>>,
         pub(crate) channel: Arc<FakeChannel>,
         pub(crate) released: AtomicUsize,
+    }
+
+    impl FakeClient {
+        pub(crate) fn connected(&self, result: io::Result<Arc<FakeChannel>>) {
+            let connect = self.connects.lock().unwrap().remove(0);
+            connect(result.map(|channel| channel as Arc<dyn Channel>));
+        }
     }
 
     impl Client for FakeClient {
@@ -347,6 +514,14 @@ pub(crate) mod tests {
 
         fn execute(&self, task: Box<dyn FnOnce() + Send>) {
             task();
+        }
+
+        fn is_tcp_enabled(&self) -> bool {
+            self.tcp
+        }
+
+        fn connect(&self, _address: SocketAddr, on_connected: OnConnected) {
+            self.connects.lock().unwrap().push(on_connected);
         }
     }
 
@@ -378,18 +553,28 @@ pub(crate) mod tests {
         ) -> Self {
             let (mut session, mut socket) = (SessionConfig::default(), SocketConfig::default());
             configure(&mut session, &mut socket);
-            let channel = FakeChannel::new();
+            let channel = FakeChannel::new(Transport::Udp);
             Self {
                 client: Arc::new(FakeClient {
                     manager: ConnectionManager::new(),
                     session,
                     socket,
+                    tcp: false,
+                    connects: Mutex::new(Vec::new()),
                     channel: channel.clone(),
                     released: AtomicUsize::new(0),
                 }),
                 channel,
                 result: CompletableFuture::new(),
             }
+        }
+
+        pub(crate) fn with_tcp(
+            configure: impl FnOnce(&mut SessionConfig, &mut SocketConfig),
+        ) -> Self {
+            let mut fixture = Self::configured(configure);
+            Arc::get_mut(&mut fixture.client).unwrap().tcp = true;
+            fixture
         }
 
         pub(crate) fn request(&self, name: &str, additional_records: Vec<Record>) -> Arc<Request> {
@@ -420,6 +605,12 @@ pub(crate) mod tests {
             ..Message::default()
         };
         InteractionCallbackResponse::new(content, "192.0.2.9:4000".parse().unwrap(), Some(server()))
+    }
+
+    pub(crate) fn truncated(id: u16) -> InteractionCallbackResponse {
+        let mut content = response(id, "example.com.").into_message();
+        content.truncated = true;
+        InteractionCallbackResponse::new(content, server(), Some(server()))
     }
 
     mod sending {
@@ -524,7 +715,7 @@ pub(crate) mod tests {
             assert!(fixture.client.manager.request(server(), id).is_some());
             assert!(!request.is_done());
 
-            request.handle_response(response(id, "example.com."));
+            request.handle_response(response(id, "example.com."), Transport::Udp);
 
             assert!(request.is_done());
             assert_eq!(fixture.result.get().unwrap().message().xid, id);
@@ -539,28 +730,24 @@ pub(crate) mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
 
-            request.handle_response(response(id, "other.example."));
+            request.handle_response(response(id, "other.example."), Transport::Udp);
             assert!(!request.is_done());
 
             let mut two = response(id, "example.com.").into_message();
             two.questions.push(question("example.com."));
-            request.handle_response(InteractionCallbackResponse::new(two, server(), None));
+            request.handle_response(
+                InteractionCallbackResponse::new(two, server(), None),
+                Transport::Udp,
+            );
             assert!(!request.is_done());
 
             let mut other_type = response(id, "example.com.").into_message();
             other_type.questions[0].rrtype = RecordType::AAAA;
-            request.handle_response(InteractionCallbackResponse::new(other_type, server(), None));
+            request.handle_response(
+                InteractionCallbackResponse::new(other_type, server(), None),
+                Transport::Udp,
+            );
             assert!(!request.is_done());
-        }
-
-        #[test]
-        fn truncated_stays() {
-            let fixture = Fixture::new();
-            let (request, id) = fixture.execute();
-            let mut content = response(id, "example.com.").into_message();
-            content.truncated = true;
-            request.handle_response(InteractionCallbackResponse::new(content, server(), None));
-            assert!(fixture.result.get().unwrap().message().truncated);
         }
     }
 
@@ -589,7 +776,7 @@ pub(crate) mod tests {
                 session.default_timeout = Some(Duration::from_secs(2));
             });
             let (request, id) = answered.execute();
-            request.handle_response(response(id, "example.com."));
+            request.handle_response(response(id, "example.com."), Transport::Udp);
             answered.channel.run_tasks();
             assert!(answered.result.get().is_ok());
             assert!(answered.channel.delays().is_empty());
@@ -605,6 +792,76 @@ pub(crate) mod tests {
             assert!(fixture.client.manager.request(server(), id).is_some());
             fixture.channel.run_tasks();
             assert!(fixture.client.manager.request(server(), id).is_none());
+        }
+    }
+
+    mod tcp {
+        use super::*;
+
+        #[test]
+        fn tcp_fallback() {
+            let fixture = Fixture::with_tcp(|_, _| {});
+            let (request, id) = fixture.execute();
+
+            request.handle_response(truncated(id), Transport::Udp);
+            assert!(!fixture.result.is_done());
+            assert_eq!(fixture.client.connects.lock().unwrap().len(), 1);
+
+            let tcp = FakeChannel::new(Transport::Tcp);
+            fixture.client.connected(Ok(tcp.clone()));
+
+            let sent = tcp.written();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].questions, vec![question("example.com.")]);
+            assert!(sent[0].additional.is_empty());
+            assert!(!fixture.result.is_done());
+
+            tcp.request()
+                .handle_fallback_response(response(sent[0].xid, "example.com."));
+
+            let received = fixture.result.get().unwrap();
+            assert!(!received.message().truncated);
+            assert_eq!(received.message().xid, sent[0].xid);
+            assert!(tcp.closed.load(Ordering::SeqCst));
+            assert!(
+                fixture
+                    .client
+                    .manager
+                    .request(server(), sent[0].xid)
+                    .is_none()
+            );
+            assert!(fixture.client.manager.request(server(), id).is_none());
+        }
+
+        #[test]
+        fn truncated_stays() {
+            let udp_only = Fixture::new();
+            let (request, id) = udp_only.execute();
+            request.handle_response(truncated(id), Transport::Udp);
+            assert!(udp_only.result.get().unwrap().message().truncated);
+            assert!(udp_only.client.connects.lock().unwrap().is_empty());
+
+            let tcp = Fixture::with_tcp(|_, _| {});
+            let (request, id) = tcp.execute();
+            request.handle_response(truncated(id), Transport::Udp);
+            tcp.client.connected(Err(io::Error::other("refused")));
+            assert!(tcp.result.get().unwrap().message().truncated);
+        }
+
+        #[test]
+        fn udp_timeout() {
+            let fixture = Fixture::with_tcp(|session, _| {
+                session.default_timeout = Some(Duration::from_secs(1));
+            });
+            fixture.execute();
+
+            fixture.channel.run_tasks();
+
+            assert_eq!(
+                fixture.result.get().unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+            assert!(fixture.client.connects.lock().unwrap().is_empty());
         }
     }
 }

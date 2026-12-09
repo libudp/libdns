@@ -15,12 +15,19 @@
  */
 
 use crate::entities::message::Message;
+use crate::handle::packet_buffer_handler::PacketBufferHandler;
 use crate::handle::socket_handler::SocketHandler;
-use crate::interactions::request::{Channel, Client};
+use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
+use crate::interactions::request::{Channel, Client, OnConnected, Request, Transport};
 use crate::managers::connection_manager::ConnectionManager;
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
+use crate::utils::lock::lock;
 use bytes::BytesMut;
+use libev::entities::channel::concrete::ThreadChannel as StreamChannel;
+use libev::entities::channel::middleman::BufferedChannel;
+use libev::hooks::{EventListener, ListenerAdapter};
+use libev::{DefaultSocketManagerBuilder, SocketManager};
 use libudp::entities::channel::concrete::ThreadChannel as DatagramThreadChannel;
 use libudp::entities::channel::middleman::DatagramChannel;
 use libudp::hooks::{
@@ -31,12 +38,16 @@ use libudp::{
     DefaultSocketManagerBuilder as DatagramManagerBuilder, Message as Datagram,
     SocketManager as DatagramManager,
 };
-use log::debug;
+use log::{debug, warn};
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
+
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const BIND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -47,12 +58,20 @@ pub(crate) struct SocketClient {
     events: ScheduledThreadPoolExecutor,
     owns_events: bool,
     udp_channel: Arc<UdpChannel>,
+    tcp: Option<Tcp>,
+    pending_id: AtomicU64,
+}
+
+struct Tcp {
+    manager: SocketManager,
+    pending: Arc<Pending>,
 }
 
 impl SocketClient {
     pub(crate) fn new(
         session_config: SessionConfig,
         socket_config: SocketConfig,
+        tcp_enabled: bool,
         event_pool: Option<ScheduledThreadPoolExecutor>,
     ) -> io::Result<Arc<Self>> {
         let owns_events = event_pool.is_none();
@@ -63,6 +82,20 @@ impl SocketClient {
         let me = Arc::new(OnceLock::new());
         let udp_channel = bind_udp(&me, &events, &socket_config)?;
 
+        let tcp = if tcp_enabled {
+            let pending = Arc::new(Pending::default());
+            let manager = DefaultSocketManagerBuilder::new()
+                .set_connect_timeout(connect_timeout(&session_config))
+                .add_event_listener_provider({
+                    let (events, pending) = (events.clone(), Arc::clone(&pending));
+                    move || TcpAdapter::new(events.clone(), Arc::clone(&pending))
+                })
+                .build()?;
+            Some(Tcp { manager, pending })
+        } else {
+            None
+        };
+
         let socket_client = Arc::new(Self {
             manager: ConnectionManager::new(),
             session_config,
@@ -70,6 +103,8 @@ impl SocketClient {
             events,
             owns_events,
             udp_channel,
+            tcp,
+            pending_id: AtomicU64::new(0),
         });
         me.set(Arc::downgrade(&socket_client)).ok();
         Ok(socket_client)
@@ -82,6 +117,9 @@ impl SocketClient {
 
     pub(crate) fn shutdown(&self) {
         self.udp_channel.manager.shutdown();
+        if let Some(tcp) = &self.tcp {
+            tcp.manager.shutdown();
+        }
         if self.owns_events {
             for shard in self.events.shards() {
                 shard.shutdown(Duration::ZERO);
@@ -114,11 +152,101 @@ impl Client for SocketClient {
     fn execute(&self, task: Box<dyn FnOnce() + Send>) {
         run(&self.events, task);
     }
+
+    fn is_tcp_enabled(&self) -> bool {
+        self.tcp.is_some()
+    }
+
+    fn connect(&self, address: SocketAddr, on_connected: OnConnected) {
+        let Some(tcp) = &self.tcp else {
+            run(&self.events, move || {
+                on_connected(Err(io::ErrorKind::Unsupported.into()))
+            });
+            return;
+        };
+        let id = self.pending_id.fetch_add(1, Ordering::Relaxed);
+        tcp.pending.add(address, id, on_connected);
+        let connected = match tcp.manager.connect(address) {
+            Ok(connected) => connected,
+            Err(error) => {
+                if let Some(on_connected) = tcp.pending.take_id(address, id) {
+                    run(&self.events, move || on_connected(Err(error)));
+                }
+                return;
+            }
+        };
+        let (pending, outcome) = (Arc::clone(&tcp.pending), connected.clone());
+        connected.when_complete(move |_| {
+            if let Err(error) = outcome.get() {
+                if let Some(on_connected) = pending.take_id(address, id) {
+                    on_connected(Err(error));
+                }
+            }
+        });
+        let pending = Arc::clone(&tcp.pending);
+        let timeout = connect_timeout(&self.session_config);
+        let schedule = self.events.provide().schedule(timeout, move || {
+            if let Some(on_connected) = pending.take_id(address, id) {
+                on_connected(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "Failed to connect to {address} in {} milliseconds",
+                        timeout.as_millis()
+                    ),
+                )));
+            }
+        });
+        if let Err(error) = schedule {
+            warn!("Failed to schedule the connect timeout: {error}");
+        }
+    }
+}
+
+fn connect_timeout(session_config: &SessionConfig) -> Duration {
+    // Set the connect timeout to the same as the default timeout as otherwise it might take a long
+    // time for the query to fail in case of a connection timeout.
+    session_config
+        .default_timeout
+        .filter(|timeout| !timeout.is_zero())
+        .unwrap_or(DEFAULT_CONNECT_TIMEOUT)
 }
 
 fn run(events: &ScheduledThreadPoolExecutor, task: impl FnOnce() + Send + 'static) {
     if let Err(error) = events.provide().execute(task) {
         debug!("Failed to run a task, as the pool is shut down: {error}");
+    }
+}
+
+#[derive(Default)]
+struct Pending(Mutex<HashMap<SocketAddr, VecDeque<(u64, OnConnected)>>>);
+
+impl Pending {
+    fn add(&self, address: SocketAddr, id: u64, on_connected: OnConnected) {
+        lock(&self.0)
+            .entry(address)
+            .or_default()
+            .push_back((id, on_connected));
+    }
+
+    fn take(&self, address: SocketAddr) -> Option<OnConnected> {
+        let mut pending = lock(&self.0);
+        let queue = pending.get_mut(&address)?;
+        let (_, on_connected) = queue.pop_front()?;
+        if queue.is_empty() {
+            pending.remove(&address);
+        }
+        Some(on_connected)
+    }
+
+    fn take_id(&self, address: SocketAddr, id: u64) -> Option<OnConnected> {
+        let mut pending = lock(&self.0);
+        let queue = pending.get_mut(&address)?;
+        let position = queue.iter().position(|(queued, _)| *queued == id)?;
+        let (_, on_connected) = queue.remove(position)?;
+        if queue.is_empty() {
+            pending.remove(&address);
+        }
+        Some(on_connected)
     }
 }
 
@@ -171,6 +299,10 @@ struct UdpChannel {
 }
 
 impl Channel for UdpChannel {
+    fn transport(&self) -> Transport {
+        Transport::Udp
+    }
+
     fn write(&self, address: SocketAddr, message: &Message) -> io::Result<()> {
         let mut content = BytesMut::new();
         message.encode(&mut content)?;
@@ -187,11 +319,12 @@ impl Channel for UdpChannel {
     fn schedule(&self, delay: Duration, task: Box<dyn FnOnce() + Send>) {
         schedule(self.events.provide(), delay, task);
     }
-}
 
-fn schedule(executor: &ExecutorCompletionService, delay: Duration, task: Box<dyn FnOnce() + Send>) {
-    if let Err(error) = executor.schedule(delay, task) {
-        debug!("Failed to schedule a task, as the pool is shut down: {error}");
+    fn attach(&self, _request: Arc<Request>) {}
+
+    fn close(&self) {
+        self.channel.close().ok();
+        self.manager.shutdown();
     }
 }
 
@@ -243,6 +376,136 @@ impl DatagramListenerAdapter<Datagram, Datagram> for UdpAdapter {
     }
 }
 
+struct TcpChannel {
+    channel: StreamChannel<BytesMut, BytesMut>,
+    events: ScheduledThreadPoolExecutor,
+    attached: Arc<Mutex<Option<Arc<Request>>>>,
+}
+
+impl Channel for TcpChannel {
+    fn transport(&self) -> Transport {
+        Transport::Tcp
+    }
+
+    fn write(&self, _address: SocketAddr, message: &Message) -> io::Result<()> {
+        let mut content = BytesMut::new();
+        PacketBufferHandler::write(message, &mut content)?;
+        self.channel.write(content)?;
+        self.channel.flush()?;
+        Ok(())
+    }
+
+    fn schedule(&self, delay: Duration, task: Box<dyn FnOnce() + Send>) {
+        schedule(self.events.provide(), delay, task);
+    }
+
+    fn attach(&self, request: Arc<Request>) {
+        *lock(&self.attached) = Some(request);
+    }
+
+    fn close(&self) {
+        self.channel.close().ok();
+    }
+}
+
+fn schedule(executor: &ExecutorCompletionService, delay: Duration, task: Box<dyn FnOnce() + Send>) {
+    if let Err(error) = executor.schedule(delay, task) {
+        debug!("Failed to schedule a task, as the pool is shut down: {error}");
+    }
+}
+
+struct TcpAdapter {
+    events: ScheduledThreadPoolExecutor,
+    pending: Arc<Pending>,
+    attached: Arc<Mutex<Option<Arc<Request>>>>,
+    framing: PacketBufferHandler,
+    remote: Option<SocketAddr>,
+}
+
+impl TcpAdapter {
+    fn new(events: ScheduledThreadPoolExecutor, pending: Arc<Pending>) -> Self {
+        Self {
+            events,
+            pending,
+            attached: Arc::new(Mutex::new(None)),
+            framing: PacketBufferHandler::default(),
+            remote: None,
+        }
+    }
+}
+
+impl EventListener<BytesMut, BytesMut> for TcpAdapter {}
+
+impl ListenerAdapter<BytesMut, BytesMut> for TcpAdapter {
+    async fn on_ready(
+        &mut self,
+        channel: &mut BufferedChannel<BytesMut, BytesMut>,
+    ) -> io::Result<()> {
+        channel.on_ready();
+        self.remote = channel.remote_address();
+        match self.remote.and_then(|address| self.pending.take(address)) {
+            Some(on_connected) => {
+                let tcp = Arc::new(TcpChannel {
+                    channel: channel.thread_channel().clone(),
+                    events: self.events.clone(),
+                    attached: Arc::clone(&self.attached),
+                });
+                run(&self.events, move || {
+                    on_connected(Ok(tcp as Arc<dyn Channel>))
+                });
+            }
+            None => channel.close(),
+        }
+        Ok(())
+    }
+
+    async fn on_message_received(
+        &mut self,
+        _channel: &mut BufferedChannel<BytesMut, BytesMut>,
+        message: BytesMut,
+    ) -> io::Result<()> {
+        let Some(request) = lock(&self.attached).clone() else {
+            return Ok(());
+        };
+        for result in self.framing.read(&message) {
+            let (request, remote) = (Arc::clone(&request), self.remote);
+            run(&self.events, move || match result {
+                Ok(content) => request.handle_fallback_response(InteractionCallbackResponse::new(
+                    content,
+                    SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
+                    remote,
+                )),
+                Err(error) => request.on_fallback_failure(error),
+            });
+        }
+        Ok(())
+    }
+
+    async fn on_channel_disconnect(
+        &mut self,
+        channel: &mut BufferedChannel<BytesMut, BytesMut>,
+    ) -> io::Result<()> {
+        if let Some(request) = lock(&self.attached).clone() {
+            run(&self.events, move || {
+                request.on_fallback_failure(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "The connection was closed",
+                ))
+            });
+        }
+        channel.on_channel_disconnect();
+        Ok(())
+    }
+
+    async fn write(
+        &mut self,
+        channel: &mut BufferedChannel<BytesMut, BytesMut>,
+        message: BytesMut,
+    ) -> io::Result<()> {
+        channel.write(message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,10 +514,9 @@ mod tests {
     use crate::entities::record::{RData, Record};
     use crate::entities::record_type::RecordType;
     use crate::hooks::work::empty;
-    use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
-    use crate::interactions::request::Request;
     use libudp::utils::concurrent::CompletableFuture;
-    use std::net::UdpSocket;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, UdpSocket};
     use std::thread;
 
     const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
@@ -265,24 +527,40 @@ mod tests {
         Message::decode(&bytes, false).unwrap()
     }
 
-    fn answer(query: &Message) -> Message {
+    fn answer(query: &Message, truncated: bool) -> Message {
         Message {
             xid: query.xid,
             response: true,
+            truncated,
             questions: query.questions.clone(),
-            answers: vec![Record {
-                name: query.questions[0].name.clone(),
-                rrtype: RecordType::A,
-                rrclass: ClassCode::IN,
-                ttl: 60,
-                rdata: RData::A(ADDRESS),
-            }],
+            answers: if truncated {
+                Vec::new()
+            } else {
+                vec![Record {
+                    name: query.questions[0].name.clone(),
+                    rrtype: RecordType::A,
+                    rrclass: ClassCode::IN,
+                    ttl: 60,
+                    rdata: RData::A(ADDRESS),
+                }]
+            },
             ..Message::default()
         }
     }
 
-    fn server(silent: bool) -> SocketAddr {
-        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    fn server(truncated: bool, silent: bool, tcp: bool) -> SocketAddr {
+        let (udp, listener) = (0..50)
+            .find_map(|_| {
+                let udp = UdpSocket::bind("127.0.0.1:0").ok()?;
+                let port = udp.local_addr().ok()?.port();
+                let listener = if tcp {
+                    TcpListener::bind(("127.0.0.1", port)).ok()
+                } else {
+                    None
+                };
+                (!tcp || listener.is_some()).then_some((udp, listener))
+            })
+            .unwrap();
         let address = udp.local_addr().unwrap();
         thread::spawn(move || {
             let mut buffer = [0; 4096];
@@ -292,19 +570,33 @@ mod tests {
                 }
                 let mut reply = BytesMut::new();
                 let query = read_query(&buffer[..length]);
-                answer(&query).encode(&mut reply).unwrap();
+                answer(&query, truncated).encode(&mut reply).unwrap();
                 udp.send_to(&reply, client).unwrap();
             }
         });
+        if let Some(listener) = listener {
+            thread::spawn(move || {
+                while let Ok((mut stream, _)) = listener.accept() {
+                    let mut length = [0; 2];
+                    stream.read_exact(&mut length).unwrap();
+                    let mut query = vec![0; usize::from(u16::from_be_bytes(length))];
+                    stream.read_exact(&mut query).unwrap();
+                    let mut reply = BytesMut::new();
+                    PacketBufferHandler::write(&answer(&read_query(&query), false), &mut reply)
+                        .unwrap();
+                    stream.write_all(&reply).unwrap();
+                }
+            });
+        }
         address
     }
 
-    fn client(timeout: Option<Duration>) -> Arc<SocketClient> {
+    fn client(timeout: Option<Duration>, tcp: bool) -> Arc<SocketClient> {
         let session = SessionConfig {
             default_timeout: timeout,
             ..SessionConfig::default()
         };
-        SocketClient::new(session, SocketConfig::default(), None).unwrap()
+        SocketClient::new(session, SocketConfig::default(), tcp, None).unwrap()
     }
 
     fn lookup(
@@ -343,14 +635,15 @@ mod tests {
 
         #[test]
         fn pool() {
-            let server = server(false);
+            let server = server(false, false, false);
             let pool = ScheduledThreadPoolExecutor::new(2, 64).unwrap();
             let session = SessionConfig {
                 default_timeout: Some(Duration::from_secs(5)),
                 ..SessionConfig::default()
             };
             let client =
-                SocketClient::new(session, SocketConfig::default(), Some(pool.clone())).unwrap();
+                SocketClient::new(session, SocketConfig::default(), false, Some(pool.clone()))
+                    .unwrap();
 
             assert_eq!(client.events().shards_total(), 2);
             assert!(lookup(&client, server).is_ok());
@@ -365,8 +658,8 @@ mod tests {
 
         #[test]
         fn shared_socket() {
-            let server = server(false);
-            let client = client(Some(Duration::from_secs(5)));
+            let server = server(false, false, false);
+            let client = client(Some(Duration::from_secs(5)), false);
             let (first, second) = (client.channel().unwrap(), client.channel().unwrap());
 
             assert!(Arc::ptr_eq(&first, &second));
@@ -389,8 +682,8 @@ mod tests {
 
         #[test]
         fn udp() {
-            let server = server(false);
-            let client = client(Some(Duration::from_secs(5)));
+            let server = server(false, false, false);
+            let client = client(Some(Duration::from_secs(5)), false);
 
             let response = lookup(&client, server).unwrap();
 
@@ -409,8 +702,8 @@ mod tests {
 
         #[test]
         fn many_queries() {
-            let server = server(false);
-            let client = client(Some(Duration::from_secs(5)));
+            let server = server(false, false, false);
+            let client = client(Some(Duration::from_secs(5)), false);
             let handles: Vec<_> = (0..16)
                 .map(|_| {
                     let client = client.clone();
@@ -425,13 +718,73 @@ mod tests {
 
         #[test]
         fn silence() {
-            let server = server(true);
-            let client = client(Some(Duration::from_millis(300)));
+            let server = server(false, true, false);
+            let client = client(Some(Duration::from_millis(300)), false);
 
             let error = lookup(&client, server).unwrap_err();
 
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             client.shutdown();
+        }
+
+        #[test]
+        fn tcp_fallback() {
+            let server = server(true, false, true);
+            let client = client(Some(Duration::from_secs(5)), true);
+
+            let response = lookup(&client, server).unwrap();
+
+            assert!(!response.message().truncated);
+            assert_eq!(response.message().answers.len(), 1);
+            client.shutdown();
+        }
+    }
+
+    mod connections {
+        use super::*;
+
+        #[test]
+        fn connect_failure() {
+            let server = server(true, false, false);
+            let client = client(Some(Duration::from_millis(500)), true);
+            let (sender, receiver) = mpsc::channel();
+
+            client.connect(
+                server,
+                Box::new(move |result| {
+                    let _ = sender.send(result.err());
+                }),
+            );
+
+            let error = receiver
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::ConnectionRefused
+            ));
+            client.shutdown();
+        }
+
+        #[test]
+        fn pending() {
+            let pending = Pending::default();
+            let first: SocketAddr = "192.0.2.1:53".parse().unwrap();
+            let second: SocketAddr = "192.0.2.2:53".parse().unwrap();
+            let (sender, receiver) = mpsc::channel();
+            for (address, id) in [(first, 1), (first, 2), (second, 3)] {
+                let sender = sender.clone();
+                pending.add(address, id, Box::new(move |_| sender.send(id).unwrap()));
+            }
+
+            pending.take_id(first, 2).unwrap()(Err(io::ErrorKind::TimedOut.into()));
+            pending.take(first).unwrap()(Err(io::ErrorKind::TimedOut.into()));
+            assert!(pending.take(first).is_none());
+            assert!(pending.take_id(second, 9).is_none());
+            pending.take(second).unwrap()(Err(io::ErrorKind::TimedOut.into()));
+
+            assert_eq!(receiver.try_iter().collect::<Vec<_>>(), [2, 1, 3]);
         }
     }
 }
