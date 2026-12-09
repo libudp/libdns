@@ -615,7 +615,7 @@ fn config_defaults() {
     assert_eq!(manager.search(), ["lan"]);
     assert_eq!(manager.ndots(), 2);
     assert_eq!(manager.max_query_count(), Some(16));
-    assert_eq!(manager.max_buffer_size(), 4096);
+    assert_eq!(manager.max_buffer_size(), 1232);
     assert!(manager.is_extension_enabled());
     assert!(!manager.is_casing_checks_enabled());
     assert_eq!(manager.origins()[0].socket_addr(), Some(server.address));
@@ -665,9 +665,16 @@ fn zero_timeout() {
 fn bad_settings() {
     let server = Server::start(false, answer(&[]));
 
-    let zero = builder(&server).set_max_buffer_size(0).build();
+    for size in [0, 511] {
+        let small = builder(&server).set_max_buffer_size(size).build();
+        assert_eq!(
+            small.err().map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+    }
+    let sockets = builder(&server).set_socket_count(0).build();
     assert_eq!(
-        zero.err().map(|error| error.kind()),
+        sockets.err().map(|error| error.kind()),
         Some(io::ErrorKind::InvalidInput)
     );
 

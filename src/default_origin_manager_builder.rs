@@ -28,9 +28,9 @@ use crate::utils::buffer::check;
 use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::cache::origin_cache_view::OriginCacheView;
-use crate::utils::config::client_config::DEFAULT_FAILURE_EXPIRY;
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
+use crate::utils::config::client_config::{DEFAULT_FAILURE_EXPIRY, MIN_BUFFER_SIZE};
 use crate::utils::config::lookup_config::{LookupConfig, MAX_ATTEMPTS, MAX_NDOTS};
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use crate::utils::socket_policy::SocketPolicy;
@@ -256,9 +256,10 @@ impl DefaultOriginManagerBuilder {
 
     /// The maximum size, in bytes, of the buffer used for reading responses.
     ///
-    /// This is also the size of the responses that the origins are asked to send over UDP.
+    /// This is also the size of the responses that the origins are asked to send over UDP. The size has to be at least
+    /// `512`, otherwise [`build`](Self::build) fails.
     ///
-    /// Default: `4096`
+    /// Default: `1232`, which avoids the fragmentation of the responses on most paths
     pub fn set_max_buffer_size(mut self, max_buffer_size: u16) -> Self {
         self.socket.max_buffer_size = max_buffer_size;
         self
@@ -266,7 +267,7 @@ impl DefaultOriginManagerBuilder {
 
     /// Sets whether or not the OPT record should be added to the queries.
     ///
-    /// Some origins do not support it and fail to respond. If you find problems you may want to disable this.
+    /// An origin that fails a query with the OPT record is asked again without it, and from then on never with it.
     ///
     /// Default: `true`
     pub fn set_extension_enabled(mut self, enable: bool) -> Self {
@@ -292,6 +293,25 @@ impl DefaultOriginManagerBuilder {
     /// Default: [`SocketPolicy::All`]
     pub fn set_socket_policy(mut self, policy: SocketPolicy) -> Self {
         self.socket.socket_policy = policy;
+        self
+    }
+
+    /// Sets the number of sockets the lookups share with [`SocketPolicy::All`]. Every socket has its own random
+    /// port and every query picks one of them, which makes spoofed responses harder to place. The number has to be
+    /// at least `1`, otherwise [`build`](Self::build) fails.
+    ///
+    /// Default: `4`
+    pub fn set_socket_count(mut self, count: usize) -> Self {
+        self.socket.socket_count = count;
+        self
+    }
+
+    /// Sets the time an unused TCP connection to an origin is kept open to be used again. With [`Duration::ZERO`]
+    /// every connection is closed once its query is done.
+    ///
+    /// Default: 10 seconds
+    pub fn set_tcp_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.socket.tcp_idle_timeout = timeout;
         self
     }
 
@@ -387,8 +407,11 @@ impl DefaultOriginManagerBuilder {
     ///
     /// Returns an error if a setting is not valid or the sockets could not be bound.
     pub fn build(mut self) -> io::Result<OriginManager> {
-        if self.socket.max_buffer_size == 0 {
-            return Err(check("Max buffer size may not be negative or zero"));
+        if self.socket.max_buffer_size < MIN_BUFFER_SIZE {
+            return Err(check("Max buffer size may not be less than 512"));
+        }
+        if self.socket.socket_count == 0 {
+            return Err(check("Socket count may not be zero"));
         }
         if self
             .session
