@@ -244,9 +244,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libev"
-version = "0.9.3"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3326974897d44e5be699abe4da15fb1c9642b23668f272ebf9403ceb9fc15fb9"
+checksum = "8f0bf819a98708ac1f4c9f3cb09dc0e60805b7658193ea0d183d682e61dd19e4"
 dependencies = [
  "bytes",
  "futures-core",
@@ -263,9 +263,9 @@ dependencies = [
 
 [[package]]
 name = "libudp"
-version = "0.6.2"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecc3fe98bc9fd39c6a17b45368f86db0b24a72fd91e799e8ac155c9c612b4207"
+checksum = "01972d016f30233e80b18d9ffb14d8cdc0b1881843779d938f7a757cc241f6a8"
 dependencies = [
  "bytes",
  "futures-core",

@@ -539,7 +539,7 @@ fn event_pool() {
         .build()
         .unwrap();
 
-    assert_eq!(manager.event_pool().shards_total(), 2);
+    assert_eq!(manager.event_pool().shard_count(), 2);
     assert_eq!(
         manager
             .retrieve_all_by_name("example.com")

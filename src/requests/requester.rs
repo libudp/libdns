@@ -143,7 +143,7 @@ impl Requester {
                 );
             }
             Err(error) => {
-                promise.complete_exceptionally(error);
+                promise.fail(error);
             }
         }
         promise
@@ -236,13 +236,13 @@ impl Requester {
             }
             Err(error) => {
                 let timed_out = error.kind() == io::ErrorKind::TimedOut;
-                promise.complete_exceptionally(copy(&error));
+                promise.fail(copy(&error));
                 for waiter in waiters {
                     if timed_out {
                         self.execute_waiter(waiter);
                     } else {
                         WorkTask::new(waiter.listener.clone()).on_failure(&error);
-                        waiter.promise.complete_exceptionally(copy(&error));
+                        waiter.promise.fail(copy(&error));
                     }
                 }
             }
