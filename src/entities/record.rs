@@ -1,0 +1,459 @@
+/*
+ * Copyright 2026 Ada Morgan, John Regan and the libdns contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use crate::entities::class_code::ClassCode;
+use crate::entities::record_type::RecordType;
+use crate::utils::buffer::{Reader, check, create_parsing_error};
+use crate::utils::name::{self, ROOT};
+use bytes::{BufMut, Bytes, BytesMut};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+/// A resource record of a [`Message`], as defined in RFC 1035.
+///
+/// [`Message`]: crate::dns::Message
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    /// The name this record belongs to.
+    pub name: String,
+    /// The type of this record.
+    pub rrtype: RecordType,
+    /// The class of this record.
+    pub rrclass: ClassCode,
+    /// The time, in seconds, this record may be cached.
+    pub ttl: u32,
+    /// The data of this record.
+    pub rdata: RData,
+}
+
+/// The data of a [`Record`].
+///
+/// The data of a type that is not listed here is kept as [`Unknown`](Self::Unknown).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RData {
+    /// The raw data of any other type.
+    Unknown(Bytes),
+    /// The IPv4 address of an A record.
+    A(Ipv4Addr),
+    /// The IPv6 address of an AAAA record.
+    Aaaa(Ipv6Addr),
+    /// The name of an authoritative name server.
+    Ns(String),
+    /// The canonical name of an alias.
+    Cname(String),
+    /// The name that replaces the name of a DNAME record.
+    Dname(String),
+    /// The name of a PTR record.
+    Ptr(String),
+    /// The data of an MX record.
+    Mx {
+        /// The preference of this record among the others, lower values are preferred.
+        preference: u16,
+        /// The name of the host that acts as a mail exchange.
+        exchange: String,
+    },
+    /// The data of an SRV record, RFC 2782.
+    Srv {
+        /// The priority of the target, lower values are used first.
+        priority: u16,
+        /// The weight of the target among the targets with the same priority.
+        weight: u16,
+        /// The port of the service.
+        port: u16,
+        /// The name of the host of the service.
+        target: String,
+    },
+    /// The strings of a TXT record.
+    Txt(Vec<Bytes>),
+    /// The data of a CAA record, RFC 6844.
+    Caa {
+        /// The flags of the property.
+        flags: u8,
+        /// The name of the property.
+        tag: String,
+        /// The value of the property.
+        value: Bytes,
+    },
+    /// The data of an SOA record.
+    Soa {
+        /// The name of the primary name server of the zone.
+        mname: String,
+        /// The mailbox of the person responsible for the zone.
+        rname: String,
+        /// The version number of the zone.
+        serial: u32,
+        /// The time, in seconds, before the zone should be refreshed.
+        refresh: u32,
+        /// The time, in seconds, before a failed refresh should be retried.
+        retry: u32,
+        /// The time, in seconds, after which the zone is no longer authoritative.
+        expire: u32,
+        /// The minimum TTL, in seconds, which is also used for negative responses.
+        min: u32,
+    },
+    /// The options of an OPT record.
+    Opt(Vec<Extension>),
+}
+
+/// An option of the OPT record, as defined in RFC 6891.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extension {
+    /// The code of this option.
+    pub code: u16,
+    /// The data of this option.
+    pub data: Bytes,
+}
+
+/// An OPT record keeps the extended response code, the version and the flags in its TTL, RFC 6891, section 6.1.3.
+const OPT_EXTENDED_RCODE_SHIFT: u32 = 24;
+const OPT_VERSION_SHIFT: u32 = 16;
+
+impl Extension {
+    /// The code of the client subnet option, RFC 7871.
+    pub const CLIENT_SUBNET: u16 = 8;
+    /// The code of the cookie option, RFC 7873.
+    pub const COOKIE: u16 = 10;
+
+    /// Creates the cookie option with the provided cookie.
+    pub fn cookie(cookie: impl Into<Bytes>) -> Self {
+        Self {
+            code: Self::COOKIE,
+            data: cookie.into(),
+        }
+    }
+
+    /// Creates the client subnet option for the provided address.
+    ///
+    /// The bits of the address behind the source prefix length are set to zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source prefix length is longer than the address.
+    pub fn subnet(
+        address: IpAddr,
+        source_prefix_length: u8,
+        scope_prefix_length: u8,
+    ) -> io::Result<Self> {
+        let (family, octets) = match address {
+            IpAddr::V4(address) => (1u16, address.octets().to_vec()),
+            IpAddr::V6(address) => (2u16, address.octets().to_vec()),
+        };
+        if usize::from(source_prefix_length) > octets.len() * 8 {
+            return Err(check(format!(
+                "Provided prefix length {source_prefix_length} exceeds the {} bits of the address",
+                octets.len() * 8
+            )));
+        }
+
+        let used = usize::from(source_prefix_length).div_ceil(8);
+        let mut data = BytesMut::with_capacity(4 + used);
+        data.put_u16(family);
+        data.put_u8(source_prefix_length);
+        data.put_u8(scope_prefix_length);
+        data.put_slice(&octets[..used]);
+        if source_prefix_length % 8 != 0 {
+            let last = data.len() - 1;
+            data[last] &= (0xFFu16 << (8 - source_prefix_length % 8)) as u8;
+        }
+        Ok(Self {
+            code: Self::CLIENT_SUBNET,
+            data: data.freeze(),
+        })
+    }
+}
+
+impl Record {
+    /// Creates an A or AAAA record for the provided address.
+    pub fn from_address(name: &str, address: IpAddr) -> Self {
+        let (rrtype, rdata) = match address {
+            IpAddr::V4(address) => (RecordType::A, RData::A(address)),
+            IpAddr::V6(address) => (RecordType::AAAA, RData::Aaaa(address)),
+        };
+        Self {
+            name: name::qualified(name),
+            rrtype,
+            rrclass: ClassCode::IN,
+            ttl: 0,
+            rdata,
+        }
+    }
+
+    /// Creates an OPT record, RFC 6891.
+    pub fn opt(
+        max_payload_size: u16,
+        extended_rcode: u8,
+        version: u8,
+        flags: u16,
+        extensions: Vec<Extension>,
+    ) -> Self {
+        Self {
+            name: ROOT.to_owned(),
+            rrtype: RecordType::OPT,
+            rrclass: ClassCode::from_code(max_payload_size),
+            ttl: u32::from(extended_rcode) << OPT_EXTENDED_RCODE_SHIFT
+                | u32::from(version) << OPT_VERSION_SHIFT
+                | u32::from(flags),
+            rdata: RData::Opt(extensions),
+        }
+    }
+
+    /// The upper 8 bits of the response code, if this is an OPT record.
+    pub fn extended_rcode(&self) -> u8 {
+        (self.ttl >> OPT_EXTENDED_RCODE_SHIFT) as u8
+    }
+
+    /// The EDNS version, if this is an OPT record.
+    pub fn version(&self) -> u8 {
+        (self.ttl >> OPT_VERSION_SHIFT) as u8
+    }
+
+    /// The EDNS flags, if this is an OPT record.
+    pub fn flags(&self) -> u16 {
+        self.ttl as u16
+    }
+
+    /// The address of an A or AAAA record, `None` for any other type.
+    pub fn address(&self) -> Option<IpAddr> {
+        match &self.rdata {
+            RData::A(address) => Some(IpAddr::V4(*address)),
+            RData::Aaaa(address) => Some(IpAddr::V6(*address)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> io::Result<Option<Self>> {
+        let start = reader.pos;
+        let name = name::decode(reader)?;
+        if reader.remaining() < 10 {
+            reader.pos = start;
+            return Ok(None);
+        }
+
+        let rrtype = RecordType::from_code(reader.u16()?);
+        let rrclass = ClassCode::from_code(reader.u16()?);
+        let ttl = reader.u32()?;
+        let length = usize::from(reader.u16()?);
+        if reader.remaining() < length {
+            reader.pos = start;
+            return Ok(None);
+        }
+
+        let end = reader.pos + length;
+        let rdata = decode0(reader.buf, reader.pos, end, rrtype)?;
+        reader.pos = end;
+        Ok(Some(Self {
+            name,
+            rrtype,
+            rrclass,
+            ttl,
+            rdata,
+        }))
+    }
+
+    pub(crate) fn encode(&self, buf: &mut BytesMut) -> io::Result<()> {
+        let start = buf.len();
+        let result = self.encode0(buf);
+        if result.is_err() {
+            buf.truncate(start);
+        }
+        result
+    }
+
+    fn encode0(&self, buf: &mut BytesMut) -> io::Result<()> {
+        name::encode(buf, &self.name)?;
+        buf.put_u16(self.rrtype.code());
+        buf.put_u16(self.rrclass.code());
+        buf.put_u32(self.ttl);
+
+        let at = buf.len();
+        buf.put_u16(0);
+        self.rdata.encode_data(buf)?;
+        let length = u16::try_from(buf.len() - at - 2)
+            .map_err(|_| check("RDATA may not exceed 65535 bytes"))?;
+        buf[at..at + 2].copy_from_slice(&length.to_be_bytes());
+        Ok(())
+    }
+}
+
+fn decode0(buf: &[u8], start: usize, end: usize, rrtype: RecordType) -> io::Result<RData> {
+    let mut reader = Reader {
+        buf: &buf[..end],
+        pos: start,
+    };
+    match rrtype {
+        RecordType::NS => return name::decode(&mut reader).map(RData::Ns),
+        RecordType::CNAME => return name::decode(&mut reader).map(RData::Cname),
+        RecordType::DNAME => return name::decode(&mut reader).map(RData::Dname),
+        RecordType::PTR => return name::decode(&mut reader).map(RData::Ptr),
+        _ => {}
+    }
+
+    match decode_data(&mut reader, rrtype) {
+        Ok(rdata) if reader.remaining() == 0 => Ok(rdata),
+        _ => Ok(RData::Unknown(Bytes::copy_from_slice(&buf[start..end]))),
+    }
+}
+
+fn decode_data(reader: &mut Reader<'_>, rrtype: RecordType) -> io::Result<RData> {
+    match rrtype {
+        RecordType::A => Ok(RData::A(Ipv4Addr::from(
+            <[u8; 4]>::try_from(reader.take(4)?).unwrap(),
+        ))),
+        RecordType::AAAA => Ok(RData::Aaaa(Ipv6Addr::from(
+            <[u8; 16]>::try_from(reader.take(16)?).unwrap(),
+        ))),
+        RecordType::MX if reader.remaining() >= 3 => Ok(RData::Mx {
+            preference: reader.u16()?,
+            exchange: name::decode(reader)?,
+        }),
+        RecordType::SRV if reader.remaining() >= 7 => Ok(RData::Srv {
+            priority: reader.u16()?,
+            weight: reader.u16()?,
+            port: reader.u16()?,
+            target: name::decode(reader)?,
+        }),
+        RecordType::TXT => {
+            let mut values = Vec::new();
+            while reader.remaining() > 0 {
+                let length = usize::from(reader.u8()?);
+                values.push(Bytes::copy_from_slice(reader.take(length)?));
+            }
+            Ok(RData::Txt(values))
+        }
+        RecordType::CAA => {
+            let flags = reader.u8()?;
+            let length = usize::from(reader.u8()?);
+            let tag = reader
+                .take(length)?
+                .iter()
+                .map(|&byte| char::from(byte))
+                .collect();
+            let value = Bytes::copy_from_slice(reader.take(reader.remaining())?);
+            Ok(RData::Caa { flags, tag, value })
+        }
+        RecordType::SOA => {
+            let mname = name::decode(reader)?;
+            let rname = name::decode(reader)?;
+            if reader.remaining() != 20 {
+                return Err(create_parsing_error(
+                    "SOA record has to end with 5 integers",
+                ));
+            }
+            Ok(RData::Soa {
+                mname,
+                rname,
+                serial: reader.u32()?,
+                refresh: reader.u32()?,
+                retry: reader.u32()?,
+                expire: reader.u32()?,
+                min: reader.u32()?,
+            })
+        }
+        RecordType::OPT => {
+            let mut extensions = Vec::new();
+            while reader.remaining() > 0 {
+                let code = reader.u16()?;
+                let length = usize::from(reader.u16()?);
+                extensions.push(Extension {
+                    code,
+                    data: Bytes::copy_from_slice(reader.take(length)?),
+                });
+            }
+            Ok(RData::Opt(extensions))
+        }
+        _ => Err(create_parsing_error("Record has no typed RDATA")),
+    }
+}
+
+impl RData {
+    fn encode_data(&self, buf: &mut BytesMut) -> io::Result<()> {
+        match self {
+            Self::Unknown(bytes) => buf.put_slice(bytes),
+            Self::A(address) => buf.put_slice(&address.octets()),
+            Self::Aaaa(address) => buf.put_slice(&address.octets()),
+            Self::Ns(name) | Self::Cname(name) | Self::Dname(name) | Self::Ptr(name) => {
+                name::encode(buf, name)?
+            }
+            Self::Mx {
+                preference,
+                exchange,
+            } => {
+                buf.put_u16(*preference);
+                name::encode(buf, exchange)?;
+            }
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                buf.put_u16(*priority);
+                buf.put_u16(*weight);
+                buf.put_u16(*port);
+                name::encode(buf, target)?;
+            }
+            Self::Txt(values) => {
+                for value in values {
+                    buf.put_u8(
+                        u8::try_from(value.len())
+                            .map_err(|_| check("TXT string may not exceed 255 bytes"))?,
+                    );
+                    buf.put_slice(value);
+                }
+            }
+            Self::Caa { flags, tag, value } => {
+                let tag = tag
+                    .chars()
+                    .map(|char| u8::try_from(u32::from(char)))
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()
+                    .filter(|tag| tag.len() <= 255)
+                    .ok_or_else(|| {
+                        check("CAA tag may not be longer than 255 ISO-8859-1 characters")
+                    })?;
+                buf.put_u8(*flags);
+                buf.put_u8(tag.len() as u8);
+                buf.put_slice(&tag);
+                buf.put_slice(value);
+            }
+            Self::Soa {
+                mname,
+                rname,
+                serial,
+                refresh,
+                retry,
+                expire,
+                min,
+            } => {
+                name::encode(buf, mname)?;
+                name::encode(buf, rname)?;
+                for value in [serial, refresh, retry, expire, min] {
+                    buf.put_u32(*value);
+                }
+            }
+            Self::Opt(extensions) => {
+                for extension in extensions {
+                    let length = u16::try_from(extension.data.len())
+                        .map_err(|_| check("Extension may not exceed 65535 bytes"))?;
+                    buf.put_u16(extension.code);
+                    buf.put_u16(length);
+                    buf.put_slice(&extension.data);
+                }
+            }
+        }
+        Ok(())
+    }
+}
