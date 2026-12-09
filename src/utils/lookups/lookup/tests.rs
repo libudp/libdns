@@ -247,6 +247,14 @@ impl ConnectionListener for Tag {
     }
 }
 
+struct Answering;
+
+impl ConnectionListener for Answering {
+    fn write(&self, work: &mut dyn Work, _: &mut Question) {
+        work.on_reply(vec![a("example.com.", "192.0.2.9")]);
+    }
+}
+
 struct Rewriting;
 
 impl ConnectionListener for Rewriting {
@@ -455,6 +463,19 @@ mod listeners {
 
         action.complete().unwrap();
         assert_eq!(*log.lock().unwrap(), ["first"]);
+    }
+
+    #[test]
+    fn listener_reply() {
+        let provider =
+            |_: &Question| -> Vec<Arc<dyn ConnectionListener>> { vec![Arc::new(Answering)] };
+        let setup = setup_with(&[FIRST], |_| {}, Arc::new(provider));
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+
+        assert!(setup.sent().is_empty());
+        assert_eq!(action.complete().unwrap(), [ip("192.0.2.9")]);
     }
 
     #[test]

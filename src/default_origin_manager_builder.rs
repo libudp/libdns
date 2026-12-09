@@ -14,8 +14,11 @@
  * limitations under the License.
  */
 
+use crate::entities::message::Question;
+use crate::hooks::connection_listener::ConnectionListener;
 use crate::hooks::default_element_provider::DefaultElementProvider;
 use crate::hooks::element_provider::ElementProvider;
+use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::{DefaultOriginProvider, OriginOrder, OriginProvider};
 use crate::origin_manager::OriginManager;
 use crate::requests::requester::Requester;
@@ -71,6 +74,7 @@ struct HookSettings {
     element_provider: Option<Arc<dyn ElementProvider>>,
     origin_provider: Option<Arc<dyn OriginProvider>>,
     origin_order: Option<OriginOrder>,
+    connection_listeners: Vec<Arc<dyn ConnectionListener>>,
 }
 
 /// Used to create new [`OriginManager`] instances.
@@ -216,6 +220,12 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
+    /// Adds the provided listener to the list of listeners that will be used for every query.
+    pub fn add_connection_listener(mut self, listener: Arc<dyn ConnectionListener>) -> Self {
+        self.hooks.connection_listeners.push(listener);
+        self
+    }
+
     /// Configure the order in which the origins are asked.
     ///
     /// Default: [`OriginOrder::Sequential`]
@@ -282,7 +292,7 @@ impl DefaultOriginManagerBuilder {
             origin_provider,
             origin_cache,
             cname_cache,
-            Arc::new(()),
+            create_listener_proxy(std::mem::take(&mut self.hooks.connection_listeners)),
         );
         Ok(OriginManager::new(client, requester))
     }
@@ -343,5 +353,13 @@ impl DefaultOriginManagerBuilder {
             ndots: self.session.ndots.unwrap_or(lookup.ndots),
             max_query_count: Some(self.session.max_query_count),
         }
+    }
+}
+
+fn create_listener_proxy(listeners: Vec<Arc<dyn ConnectionListener>>) -> Arc<dyn ListenerProxy> {
+    if listeners.is_empty() {
+        Arc::new(())
+    } else {
+        Arc::new(move |_: &Question| listeners.clone())
     }
 }

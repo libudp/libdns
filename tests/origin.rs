@@ -19,13 +19,13 @@ use libudp::requests::sockactions::SocketAction;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
 use libudp_dns::dns::{ClassCode, Message, Question, RData, Record, RecordType, ResponseCode};
 use libudp_dns::{
-    DefaultElementProvider, DefaultOriginManagerBuilder, LookupConfig, LookupPolicy, OriginManager,
-    OriginOrder,
+    ConnectionListener, DefaultElementProvider, DefaultOriginManagerBuilder, LookupConfig,
+    LookupPolicy, OriginManager, OriginOrder, Work,
 };
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -345,6 +345,45 @@ fn truncated() {
 
     assert!(manager.retrieve_by_name("example.com").complete().is_err());
     assert_eq!(server.queries(), 1);
+    manager.shutdown_now();
+}
+
+struct Recorder(Arc<Mutex<Vec<String>>>);
+
+impl ConnectionListener for Recorder {
+    fn on_request(&self, _: &mut dyn Work, address: SocketAddr, result: Result<(), &io::Error>) {
+        let state = if result.is_ok() { "written" } else { "failed" };
+        self.0.lock().unwrap().push(format!("{address} {state}"));
+    }
+
+    fn on_success(&self, _: &mut dyn Work) {
+        self.0.lock().unwrap().push("success".to_owned());
+    }
+}
+
+#[test]
+fn tells_listeners() {
+    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let written = Arc::clone(&log);
+    let manager = builder(&server)
+        .add_connection_listener(Arc::new(Recorder(Arc::clone(&written))))
+        .build()
+        .unwrap();
+
+    manager
+        .retrieve_all_by_name("example.com")
+        .complete()
+        .unwrap();
+    manager
+        .retrieve_all_by_name("example.com")
+        .complete()
+        .unwrap();
+
+    assert_eq!(
+        *log.lock().unwrap(),
+        [format!("{} written", server.address), "success".to_owned()]
+    );
     manager.shutdown_now();
 }
 
