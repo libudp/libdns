@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::message::{Message, Question};
 use crate::entities::response_code::ResponseCode;
 use crate::hooks::connection_listener::ConnectionListener;
@@ -42,6 +43,9 @@ pub trait Work {
 
     /// Calls [`ConnectionListener::on_cancelled`] of the next listener.
     fn on_cancelled(&mut self, remaining: Option<usize>);
+
+    /// Calls [`ConnectionListener::on_channel_update_parent`] of the next listener.
+    fn on_channel_update_parent(&mut self, addresses: &[InetSocketAddress]);
 
     /// Calls [`ConnectionListener::on_update_global_name`] of the next listener.
     fn on_update_global_name(&mut self, question: &Question);
@@ -101,6 +105,13 @@ impl Work for WorkTask {
     fn on_cancelled(&mut self, remaining: Option<usize>) {
         if let Some(listener) = self.next() {
             listener.on_cancelled(self, remaining);
+            self.index -= 1;
+        }
+    }
+
+    fn on_channel_update_parent(&mut self, addresses: &[InetSocketAddress]) {
+        if let Some(listener) = self.next() {
+            listener.on_channel_update_parent(self, addresses);
             self.index -= 1;
         }
     }

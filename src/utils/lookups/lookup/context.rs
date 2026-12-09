@@ -23,6 +23,7 @@ use crate::interactions::request::Channel;
 use crate::requests::requester::Requester;
 use crate::utils::lock::lock;
 use libudp::utils::concurrent::CompletableFuture;
+use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,6 +50,7 @@ pub(super) struct CallbackContext {
     pub(super) is_cancelled: AtomicBool,
     pub(super) requests: Mutex<Vec<(u64, DelayedCompletableFuture)>>,
     pub(super) next_id: AtomicU64,
+    pub(super) owners: Mutex<HashMap<String, String>>,
 }
 
 impl CallbackContext {
@@ -146,5 +148,6 @@ pub(super) enum Step {
     Skip,
     Cancel,
     Done,
+    Redirect(Vec<InetSocketAddress>),
     Follow(Question, Vec<InetSocketAddress>),
 }

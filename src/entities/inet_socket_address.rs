@@ -62,6 +62,10 @@ impl InetSocketAddress {
         }
     }
 
+    pub(crate) fn host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
+
     /// Returns the hostname, or the string form of the address if it doesn't have a hostname.
     pub fn host_string(&self) -> Cow<'_, str> {
         match (&self.host, &self.holder) {

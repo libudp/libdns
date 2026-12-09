@@ -23,6 +23,7 @@ use crate::requests::socket_client::SocketClient;
 use crate::utils::buffer::check;
 use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
+use crate::utils::cache::origin_cache_view::OriginCacheView;
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
 use crate::utils::config::lookup_config::LookupConfig;
@@ -263,7 +264,7 @@ impl DefaultOriginManagerBuilder {
             .session
             .lookup_policy
             .unwrap_or_else(LookupPolicy::detect);
-        let (address_cache, cname_cache) = self.create_caches()?;
+        let (address_cache, cname_cache, origin_cache) = self.create_caches(policy)?;
         let element_provider = self
             .hooks
             .element_provider
@@ -279,13 +280,21 @@ impl DefaultOriginManagerBuilder {
             element_provider,
             address_cache,
             origin_provider,
+            origin_cache,
             cname_cache,
             Arc::new(()),
         );
         Ok(OriginManager::new(client, requester))
     }
 
-    fn create_caches(&mut self) -> io::Result<(Arc<AddressCacheView>, Arc<GlobalCacheView>)> {
+    fn create_caches(
+        &mut self,
+        policy: LookupPolicy,
+    ) -> io::Result<(
+        Arc<AddressCacheView>,
+        Arc<GlobalCacheView>,
+        Arc<OriginCacheView>,
+    )> {
         let (min, max) = self
             .caches
             .required_range
@@ -303,7 +312,12 @@ impl DefaultOriginManagerBuilder {
             None => Arc::new(AddressCacheView::new(min, max, failure)?),
         };
         let cname_cache = Arc::new(GlobalCacheView::new(min, max)?);
-        Ok((address_cache, cname_cache))
+        let origin_cache = Arc::new(
+            OriginCacheView::new(min, max)?
+                // Comparator that ensures we will try first to use the nameservers that use our preferred address type.
+                .set_comparator(move |a, b| policy.rank_origin(a).cmp(&policy.rank_origin(b))),
+        );
+        Ok((address_cache, cname_cache, origin_cache))
     }
 
     fn create_origin_provider(&mut self, lookup: &LookupConfig) -> Arc<dyn OriginProvider> {

@@ -25,6 +25,7 @@ use std::time::Duration;
 
 const GOOGLE: &str = "8.8.8.8:53";
 const CLOUDFLARE: &str = "1.1.1.1:53";
+const ROOT: &str = "198.41.0.4:53";
 
 fn sibling(origin: &str) -> Option<&'static str> {
     match origin {
@@ -150,6 +151,27 @@ fn mail_servers() {
             .iter()
             .any(|record| matches!(&record.rdata, RData::Mx { exchange, .. } if exchange.ends_with("google.com.")))
     );
+    finish(manager);
+}
+
+#[test]
+#[ignore = "needs the internet"]
+fn from_root_servers() {
+    let manager = builder(ROOT)
+        .set_deep_lookup_enabled(false)
+        .set_max_query_count(64)
+        .set_default_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let addresses = manager
+        .retrieve_all_by_name("example.com")
+        .complete()
+        .unwrap();
+    println!("example.com from the roots = {addresses:?}");
+    assert!(!addresses.is_empty());
+    let zone = manager.origin_cache().elements_by_name("example.com.");
+    println!("servers of example.com = {zone:?}");
+    assert!(!zone.is_empty());
     finish(manager);
 }
 

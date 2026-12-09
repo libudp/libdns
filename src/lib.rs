@@ -41,6 +41,7 @@ pub use interactions::interaction_callback_response::InteractionCallbackResponse
 pub use origin_manager::OriginManager;
 pub use requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
 pub use utils::cache::address_cache_view::{AddressCacheView, CacheNode};
+pub use utils::cache::origin_cache_view::OriginCacheView;
 pub use utils::config::lookup_config::LookupConfig;
 pub use utils::lookups::lookup_policy::LookupPolicy;
 

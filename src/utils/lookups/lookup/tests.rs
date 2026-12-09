@@ -23,6 +23,7 @@ use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::DefaultOriginProvider;
 use crate::interactions::request::tests::Fixture;
 use crate::utils::cache::address_cache_view::AddressCacheView;
+use crate::utils::cache::origin_cache_view::OriginCacheView;
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::lookup_config::LookupConfig;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
@@ -67,6 +68,7 @@ fn setup_with(
         Arc::new(DefaultElementProvider::parse("")),
         Arc::new(AddressCacheView::new(Duration::ZERO, hour, hour).unwrap()),
         Arc::new(DefaultOriginProvider::new(&config)),
+        Arc::new(OriginCacheView::new(Duration::ZERO, hour).unwrap()),
         Arc::new(GlobalCacheView::new(Duration::ZERO, hour).unwrap()),
         listeners,
     );
@@ -198,6 +200,10 @@ impl ConnectionListener for Recorder {
         self.note(format!("error {code:?}"));
     }
 
+    fn on_channel_update_parent(&self, _: &mut dyn Work, addresses: &[InetSocketAddress]) {
+        self.note(format!("parent {}", addresses.len()));
+    }
+
     fn on_update_global_name(&self, _: &mut dyn Work, question: &Question) {
         self.note(format!("name {}", question.name));
     }
@@ -315,6 +321,30 @@ mod listeners {
 
         assert!(action.complete().is_err());
         assert_eq!(events(&log), ["0:request ok", "0:failure NotFound"]);
+    }
+
+    #[test]
+    fn listener_sees_referral() {
+        let (setup, log) = recording(&[FIRST], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+        setup.reply(0, |message| {
+            message.authority = vec![record(
+                "example.com.",
+                RData::Ns("ns1.example.com.".to_owned()),
+            )];
+            message.additional = vec![a("ns1.example.com.", "192.0.2.53")];
+        });
+        setup.reply(1, |message| {
+            message.answers = vec![a("example.com.", "192.0.2.7")]
+        });
+
+        action.complete().unwrap();
+        assert_eq!(
+            events(&log),
+            ["0:request ok", "0:parent 1", "1:request ok", "1:success"]
+        );
     }
 
     #[test]
@@ -624,6 +654,120 @@ mod chains {
             message.answers = vec![a("cdn.example.net.", "192.0.2.9")]
         });
         assert_eq!(action.complete().unwrap(), [ip("192.0.2.9")]);
+    }
+
+    #[test]
+    fn referral() {
+        let setup = setup(&[FIRST], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+
+        setup.reply(0, |message| {
+            message.authority = vec![record(
+                "example.com.",
+                RData::Ns("ns1.example.com.".to_owned()),
+            )];
+            message.additional = vec![a("ns1.example.com.", "192.0.2.53")];
+        });
+
+        assert_eq!(setup.sent().len(), 2);
+        assert_eq!(setup.sent()[1].0, server("192.0.2.53:53"));
+        setup.reply(1, |message| {
+            message.answers = vec![a("example.com.", "192.0.2.7")]
+        });
+        assert_eq!(action.complete().unwrap(), [ip("192.0.2.7")]);
+        let cached = setup
+            .requester
+            .origin_cache()
+            .elements_by_name("example.com.");
+        assert_eq!(cached.len(), 1);
+    }
+
+    #[test]
+    fn glue_configured() {
+        let setup = setup(&[FIRST], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+
+        setup.reply(0, |message| {
+            message.authority = vec![record(
+                "example.com.",
+                RData::Ns("ns.example.net.".to_owned()),
+            )];
+            message.additional = vec![a("ns.example.net.", "192.0.2.53")];
+        });
+
+        assert_eq!(setup.sent().len(), 2);
+        assert_eq!(setup.sent()[1].0, server("192.0.2.53:53"));
+        assert_eq!(setup.names()[1].0, "example.com.");
+        setup.reply(1, |message| {
+            message.answers = vec![a("example.com.", "192.0.2.7")]
+        });
+        assert_eq!(action.complete().unwrap(), [ip("192.0.2.7")]);
+    }
+
+    #[test]
+    fn glue_referred() {
+        let setup = setup(&[FIRST], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+
+        setup.reply(0, |message| {
+            message.authority = vec![record("com.", RData::Ns("a.gtld.com.".to_owned()))];
+            message.additional = vec![a("a.gtld.com.", "192.0.2.60")];
+        });
+        assert_eq!(setup.sent()[1].0, server("192.0.2.60:53"));
+        setup.reply(1, |message| {
+            message.authority = vec![record(
+                "example.com.",
+                RData::Ns("ns.example.net.".to_owned()),
+            )];
+            message.additional = vec![a("ns.example.net.", "192.0.2.53")];
+        });
+
+        assert_eq!(
+            setup.names()[2],
+            ("ns.example.net.".to_owned(), RecordType::A)
+        );
+        assert!(!action.is_done());
+    }
+
+    #[test]
+    fn glueless() {
+        let setup = setup(&[FIRST], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("www.example.com"), &[]);
+
+        setup.reply(0, |message| {
+            message.authority = vec![record(
+                "example.com.",
+                RData::Ns("ns.example.net.".to_owned()),
+            )];
+        });
+
+        assert_eq!(
+            setup.names()[1],
+            ("ns.example.net.".to_owned(), RecordType::A)
+        );
+        assert_eq!(setup.sent()[1].0, server(FIRST));
+        assert!(!action.is_done());
+        setup.reply(1, |message| {
+            message.answers = vec![a("ns.example.net.", "192.0.2.77")]
+        });
+
+        assert_eq!(setup.sent()[2].0, server("192.0.2.77:53"));
+        assert_eq!(
+            setup.names()[2],
+            ("www.example.com.".to_owned(), RecordType::A)
+        );
+        setup.reply(2, |message| {
+            message.answers = vec![a("www.example.com.", "192.0.2.7")]
+        });
+        assert_eq!(action.complete().unwrap(), [ip("192.0.2.7")]);
     }
 
     #[test]
