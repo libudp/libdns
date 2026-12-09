@@ -331,6 +331,7 @@ fn builder_settings() {
         .set_default_timeout(Duration::from_secs(3))
         .set_max_query_count(4)
         .set_max_buffer_size(1232)
+        .set_extension_enabled(false)
         .set_deep_lookup_enabled(false)
         .build()
         .unwrap();
@@ -338,6 +339,7 @@ fn builder_settings() {
     assert_eq!(manager.default_timeout(), Some(Duration::from_secs(3)));
     assert_eq!(manager.max_query_count(), Some(4));
     assert_eq!(manager.max_buffer_size(), 1232);
+    assert!(!manager.is_extension_enabled());
     assert!(!manager.is_deep_lookup_enabled());
     assert_eq!(
         manager.lookup_policy(),
@@ -360,6 +362,7 @@ fn config_defaults() {
     assert_eq!(manager.default_timeout(), Some(Duration::from_secs(5)));
     assert_eq!(manager.max_query_count(), Some(16));
     assert_eq!(manager.max_buffer_size(), 4096);
+    assert!(manager.is_extension_enabled());
     assert_eq!(manager.origins()[0].socket_addr(), Some(server.address));
     manager.shutdown_now();
 }

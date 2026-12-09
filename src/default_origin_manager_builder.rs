@@ -129,9 +129,21 @@ impl DefaultOriginManagerBuilder {
 
     /// The maximum size, in bytes, of the buffer used for reading responses.
     ///
+    /// This is also the size of the responses that the origins are asked to send over UDP.
+    ///
     /// Default: `4096`
     pub fn set_max_buffer_size(mut self, max_buffer_size: u16) -> Self {
         self.socket.max_buffer_size = max_buffer_size;
+        self
+    }
+
+    /// Sets whether or not the OPT record should be added to the queries.
+    ///
+    /// Some origins do not support it and fail to respond. If you find problems you may want to disable this.
+    ///
+    /// Default: `true`
+    pub fn set_extension_enabled(mut self, enable: bool) -> Self {
+        self.socket.extension_enabled = enable;
         self
     }
 
