@@ -139,7 +139,7 @@ mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
 
-            handler(&fixture).handle_response(response(id, "example.com."));
+            handler(&fixture).handle_response(response(id, "example.com.", None));
 
             assert!(request.is_done());
             assert_eq!(fixture.result.get().unwrap().message().xid, id);
@@ -150,7 +150,7 @@ mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
             let mut buffer = bytes::BytesMut::new();
-            response(id, "example.com.")
+            response(id, "example.com.", None)
                 .message()
                 .encode(&mut buffer)
                 .unwrap();
@@ -186,7 +186,7 @@ mod tests {
         fn unknown_server() {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
-            let content = response(id, "example.com.").into_message();
+            let content = response(id, "example.com.", None).into_message();
             let other = "203.0.113.53:53".parse().unwrap();
             let handler = handler(&fixture);
 
@@ -206,7 +206,7 @@ mod tests {
             let (request, id) = fixture.execute();
             fixture.result.cancel();
 
-            handler(&fixture).handle_response(response(id, "example.com."));
+            handler(&fixture).handle_response(response(id, "example.com.", None));
 
             assert!(request.is_done());
             assert!(fixture.result.get().is_err());
@@ -216,7 +216,7 @@ mod tests {
         fn hands_over_ipv6_response() {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
-            let content = response(id, "example.com.").into_message();
+            let content = response(id, "example.com.", None).into_message();
             let mirror = "[::192.0.2.1]:53".parse().unwrap();
 
             handler(&fixture).handle_response(InteractionCallbackResponse::new(

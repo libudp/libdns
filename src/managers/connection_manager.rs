@@ -21,14 +21,18 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
+pub(crate) const CLIENT_COOKIE_LENGTH: usize = 8;
+
 pub(crate) struct ConnectionManager {
     connections: Mutex<HashMap<SocketAddr, Arc<Mutex<Connection>>>>,
+    cookies: Mutex<HashMap<SocketAddr, Vec<u8>>>,
 }
 
 impl ConnectionManager {
     pub(crate) fn new() -> Self {
         Self {
             connections: Mutex::new(HashMap::new()),
+            cookies: Mutex::new(HashMap::new()),
         }
     }
 
@@ -69,6 +73,22 @@ impl ConnectionManager {
         connection.requests.remove(&id);
         connection.provider.offer(id);
         true
+    }
+
+    pub(crate) fn cookie(&self, address: SocketAddr) -> Vec<u8> {
+        let mut cookies = lock(&self.cookies);
+        cookies
+            .entry(canonical(address))
+            .or_insert_with(|| {
+                let mut cookie = vec![0; CLIENT_COOKIE_LENGTH];
+                rand::fill(&mut cookie[..]);
+                cookie
+            })
+            .clone()
+    }
+
+    pub(crate) fn set_cookie(&self, address: SocketAddr, cookie: Vec<u8>) {
+        lock(&self.cookies).insert(canonical(address), cookie);
     }
 
     fn connection(&self, address: SocketAddr) -> Arc<Mutex<Connection>> {
@@ -428,6 +448,21 @@ mod tests {
             ));
             let of_loopback = manager.request(address("::1", 53), other_id);
             assert!(of_loopback.is_none_or(|found| !Arc::ptr_eq(&found, &other_request)));
+        }
+
+        #[test]
+        fn cookies() {
+            let manager = Manager::new();
+            let cookie = manager.cookie(server());
+            assert_eq!(cookie.len(), 8);
+            assert_eq!(manager.cookie(server()), cookie);
+            assert_eq!(manager.cookie(address("::ffff:192.0.2.1", 53)), cookie);
+            assert_ne!(manager.cookie(other()), cookie);
+
+            let received = [cookie.as_slice(), &[9; 16]].concat();
+            manager.set_cookie(server(), received.clone());
+            assert_eq!(manager.cookie(server()), received);
+            assert_ne!(manager.cookie(other()), received);
         }
     }
 
