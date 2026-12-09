@@ -19,6 +19,7 @@ use crate::entities::class_code::ClassCode;
 use crate::entities::record_type::RecordType;
 use crate::errors::unknown_host_error::UnknownHostError;
 use crate::hooks::origin_provider::DefaultOriginProvider;
+use crate::interactions::request::Transport;
 use crate::interactions::request::tests::{Fixture, response};
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::config::lookup_config::LookupConfig;
@@ -378,7 +379,7 @@ mod queries {
             .manager
             .request(server(), id)
             .unwrap()
-            .handle_response(response(id, "example.com."));
+            .handle_response(response(id, "example.com."), Transport::Udp);
         assert_eq!(result.get().unwrap().message().xid, id);
     }
 }

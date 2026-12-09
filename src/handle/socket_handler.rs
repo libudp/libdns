@@ -16,7 +16,7 @@
 
 use crate::entities::message::Message;
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
-use crate::interactions::request::Client;
+use crate::interactions::request::{Client, Transport};
 use log::{debug, warn};
 use std::io;
 use std::net::SocketAddr;
@@ -65,7 +65,7 @@ impl SocketHandler {
                     "Received a UDP packet with id {id} from {remote_address}: {:?}",
                     response.message()
                 );
-                request.handle_response(response);
+                request.handle_response(response, Transport::Udp);
             }
         }
     }
@@ -86,7 +86,7 @@ impl SocketHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interactions::request::tests::{Fixture, response, server};
+    use crate::interactions::request::tests::{Fixture, response, server, truncated};
     use log::{Level, LevelFilter, Log, Metadata, Record};
     use std::sync::{Mutex, Once};
 
@@ -169,6 +169,17 @@ mod tests {
                 received.local_address(),
                 "192.0.2.10:40000".parse().unwrap()
             );
+        }
+
+        #[test]
+        fn tells_query_of_truncation() {
+            let fixture = Fixture::with_tcp(|_, _| {});
+            let (_, id) = fixture.execute();
+
+            handler(&fixture).handle_response(truncated(id));
+
+            assert_eq!(fixture.client.connects.lock().unwrap().len(), 1);
+            assert!(!fixture.result.is_done());
         }
 
         #[test]

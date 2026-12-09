@@ -156,6 +156,23 @@ fn mail_servers() {
 
 #[test]
 #[ignore = "needs the internet"]
+fn tcp_fallback() {
+    let manager = builder(GOOGLE)
+        .set_extension_enabled(false)
+        .set_tcp_enabled(true)
+        .build()
+        .unwrap();
+    let records = manager
+        .retrieve_records(&question("google.com.", RecordType::TXT))
+        .complete()
+        .unwrap();
+    println!("google.com TXT = {} records", records.len());
+    assert!(records.len() > 3);
+    finish(manager);
+}
+
+#[test]
+#[ignore = "needs the internet"]
 fn from_root_servers() {
     let manager = builder(ROOT)
         .set_deep_lookup_enabled(false)
