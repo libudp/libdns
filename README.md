@@ -27,10 +27,12 @@ settings for the sockets, the caches, the lookups and the hooks it wants to use:
   cut off falls back to TCP
 * `set_default_timeout`, `set_request_timeout_retry` and `set_max_query_count` - Choose how long a query may take,
   whether a timed out query is asked again over TCP, and how many queries a single lookup may send
+* `set_attempts` - Choose how many times the name servers are asked before a query fails
 * `set_lookup_policy` and `set_socket_policy` - Choose which IP versions are looked up and preferred, and whether the
   lookups share a socket or bind their own
 * `set_address_cache`, `set_cname_cache` and `set_origin_cache` - Choose the caches of the results, or
-  `set_required_range` and `set_error_cache_expiry` to choose how long the default ones keep them
+  `set_required_range`, `set_error_cache_expiry` and `set_failure_cache_expiry` to choose how long the default ones
+  keep the results, the negative answers and the other failures
 * `set_search` and `set_ndots` - Choose the search domains, and how many dots a name needs to be asked as it is first
 * `set_deep_lookup_enabled`, `set_early_enabled` and `set_merge_limit` - Choose whether the servers may look up
   recursively, whether a lookup completes with the preferred IP version, and how many equal queries are asked once

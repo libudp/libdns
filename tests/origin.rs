@@ -293,7 +293,9 @@ fn silent_server() {
         .unwrap_err();
 
     assert_ne!(error.kind(), io::ErrorKind::InvalidInput);
-    assert!(manager.address_cache().is_empty());
+    // The failure is kept for a short time, RFC 9520.
+    assert_eq!(manager.address_cache().len(), 1);
+    assert_eq!(server.queries(), 2, "the server is asked twice by default");
     manager.shutdown_now();
 }
 
@@ -423,7 +425,11 @@ fn tcp_off() {
         message.truncated = true;
         Some(message)
     });
-    let manager = builder(&server).set_tcp_enabled(false).build().unwrap();
+    let manager = builder(&server)
+        .set_tcp_enabled(false)
+        .set_attempts(1)
+        .build()
+        .unwrap();
 
     assert!(manager.retrieve_by_name("example.com").complete().is_err());
     assert_eq!(server.queries(), 1);
@@ -672,6 +678,14 @@ fn bad_settings() {
         range.err().map(|error| error.kind()),
         Some(io::ErrorKind::InvalidInput)
     );
+
+    for attempts in [0, 6] {
+        let attempts = builder(&server).set_attempts(attempts).build();
+        assert_eq!(
+            attempts.err().map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+    }
 }
 
 #[test]

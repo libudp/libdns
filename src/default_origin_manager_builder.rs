@@ -28,9 +28,10 @@ use crate::utils::buffer::check;
 use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::cache::origin_cache_view::OriginCacheView;
+use crate::utils::config::client_config::DEFAULT_FAILURE_EXPIRY;
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
-use crate::utils::config::lookup_config::LookupConfig;
+use crate::utils::config::lookup_config::{LookupConfig, MAX_ATTEMPTS, MAX_NDOTS};
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use crate::utils::socket_policy::SocketPolicy;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
@@ -41,6 +42,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_QUERY_COUNT: usize = 16;
+/// The longest time a negative answer is cached, RFC 2308, section 5.
+const DEFAULT_ERROR_EXPIRY: Duration = Duration::from_secs(3 * 60 * 60);
 
 struct SessionSettings {
     default_timeout: Option<Duration>,
@@ -51,6 +54,8 @@ struct SessionSettings {
     deep_lookup_enabled: bool,
     max_query_count: usize,
     merge_limit: usize,
+    attempts: Option<u32>,
+    failure_expiry: Duration,
 }
 
 impl Default for SessionSettings {
@@ -64,6 +69,8 @@ impl Default for SessionSettings {
             deep_lookup_enabled: true,
             max_query_count: MAX_QUERY_COUNT,
             merge_limit: 0,
+            attempts: None,
+            failure_expiry: DEFAULT_FAILURE_EXPIRY,
         }
     }
 }
@@ -178,11 +185,30 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
-    /// Sets the time for which a failed lookup is kept in the cache.
+    /// Sets the longest time for which a negative answer is kept in the cache. The answer itself sets the time, RFC
+    /// 2308, section 5. With [`Duration::ZERO`] negative answers are not cached.
     ///
-    /// Default: [`Duration::ZERO`], failures are not cached
+    /// Default: 3 hours
     pub fn set_error_cache_expiry(mut self, expiry: Duration) -> Self {
         self.caches.error_expiry = Some(expiry);
+        self
+    }
+
+    /// Sets the time for which a failed lookup without a negative answer is kept in the cache, for example when the
+    /// servers did not respond or failed, RFC 9520. With [`Duration::ZERO`] these failures are not cached.
+    ///
+    /// Default: 5 seconds
+    pub fn set_failure_cache_expiry(mut self, expiry: Duration) -> Self {
+        self.session.failure_expiry = expiry;
+        self
+    }
+
+    /// Sets the number of times the name servers are asked before a query fails. The number has to be between 1 and
+    /// 5, otherwise [`build`](Self::build) fails.
+    ///
+    /// Default: the `attempts` of the [`LookupConfig`]
+    pub fn set_attempts(mut self, attempts: u32) -> Self {
+        self.session.attempts = Some(attempts);
         self
     }
 
@@ -335,8 +361,8 @@ impl DefaultOriginManagerBuilder {
 
     /// Sets the number of dots which must appear in a name before an initial absolute query will be made.
     ///
-    /// A name with less dots is first tried with the search domains. With `0` the search domains are not used at
-    /// all.
+    /// A name with less dots is first tried with the search domains, any other name is first tried as it is and
+    /// then with the search domains. Values above 15 are treated as 15, like `ndots` in resolv.conf(5).
     ///
     /// Default: the `ndots` of the [`LookupConfig`]
     pub fn set_ndots(mut self, ndots: u32) -> Self {
@@ -363,6 +389,13 @@ impl DefaultOriginManagerBuilder {
     pub fn build(mut self) -> io::Result<OriginManager> {
         if self.socket.max_buffer_size == 0 {
             return Err(check("Max buffer size may not be negative or zero"));
+        }
+        if self
+            .session
+            .attempts
+            .is_some_and(|attempts| !(1..=MAX_ATTEMPTS).contains(&attempts))
+        {
+            return Err(check("Attempts must be between 1 and 5"));
         }
         let lookup = self
             .lookup_config
@@ -417,7 +450,7 @@ impl DefaultOriginManagerBuilder {
             .caches
             .required_range
             .unwrap_or((Duration::ZERO, Duration::MAX));
-        let failure = self.caches.error_expiry.unwrap_or(Duration::ZERO);
+        let failure = self.caches.error_expiry.unwrap_or(DEFAULT_ERROR_EXPIRY);
         let has_ttl = self.caches.required_range.is_some() || self.caches.error_expiry.is_some();
         let note = |set: bool, name: &str| {
             if set && has_ttl {
@@ -466,10 +499,12 @@ impl DefaultOriginManagerBuilder {
             deep_lookup_enabled: self.session.deep_lookup_enabled,
             lookup_policy: policy,
             search: self.session.search.take().unwrap_or(lookup.search),
-            ndots: self.session.ndots.unwrap_or(lookup.ndots),
+            ndots: self.session.ndots.unwrap_or(lookup.ndots).min(MAX_NDOTS),
             merge_limit: self.session.merge_limit,
             max_query_count: Some(self.session.max_query_count),
             early_enabled: self.session.early_enabled,
+            attempts: self.session.attempts.unwrap_or(lookup.attempts),
+            failure_expiry: self.session.failure_expiry,
         }
     }
 }
