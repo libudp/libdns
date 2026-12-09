@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::message::Question;
 use crate::hooks::connection_listener::ConnectionListener;
 use crate::hooks::default_element_provider::DefaultElementProvider;
@@ -81,6 +82,7 @@ struct HookSettings {
     origin_provider: Option<Arc<dyn OriginProvider>>,
     origin_order: Option<OriginOrder>,
     connection_listeners: Vec<Arc<dyn ConnectionListener>>,
+    proxy: Option<Vec<SocketAddr>>,
 }
 
 /// Used to create new [`OriginManager`] instances.
@@ -277,6 +279,17 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
+    /// Sets the addresses that [`OriginManager::request_default`] sends its queries to.
+    ///
+    /// This does not change the origins that are asked by the lookups, use
+    /// [`set_origin_provider`](Self::set_origin_provider) for those.
+    ///
+    /// Default: the origins of the [`OriginProvider`]
+    pub fn set_proxy(mut self, addresses: Vec<SocketAddr>) -> Self {
+        self.hooks.proxy = Some(addresses);
+        self
+    }
+
     /// Configure the order in which the origins are asked.
     ///
     /// Default: [`OriginOrder::Rotational`] if the [`LookupConfig`] has the `rotate` option, otherwise
@@ -362,7 +375,12 @@ impl DefaultOriginManagerBuilder {
             cname_cache,
             create_listener_proxy(std::mem::take(&mut self.hooks.connection_listeners)),
         );
-        Ok(OriginManager::new(client, requester))
+        let proxy = self
+            .hooks
+            .proxy
+            .take()
+            .map(|proxy| proxy.into_iter().map(InetSocketAddress::from).collect());
+        Ok(OriginManager::new(client, requester, proxy))
     }
 
     fn create_caches(

@@ -45,11 +45,20 @@ use std::time::Duration;
 pub struct OriginManager {
     client: Arc<SocketClient>,
     requester: Arc<Requester>,
+    proxy: Option<Vec<InetSocketAddress>>,
 }
 
 impl OriginManager {
-    pub(crate) fn new(client: Arc<SocketClient>, requester: Arc<Requester>) -> Self {
-        Self { client, requester }
+    pub(crate) fn new(
+        client: Arc<SocketClient>,
+        requester: Arc<Requester>,
+        proxy: Option<Vec<InetSocketAddress>>,
+    ) -> Self {
+        Self {
+            client,
+            requester,
+            proxy,
+        }
     }
 
     /// [`AddressCacheView`] of all cached addresses.
@@ -132,10 +141,17 @@ impl OriginManager {
         self.client.socket_config().extension_enabled
     }
 
-    /// The addresses that [`request_default`](Self::request_default) sends its queries to, which are
-    /// the origins of the [`OriginProvider`].
+    /// The addresses that [`request_default`](Self::request_default) sends its queries to.
+    ///
+    /// These are the origins of the [`OriginProvider`], unless other addresses were set using
+    /// [`DefaultOriginManagerBuilder::set_proxy`].
+    ///
+    /// [`DefaultOriginManagerBuilder::set_proxy`]: crate::DefaultOriginManagerBuilder::set_proxy
     pub fn origins(&self) -> Vec<InetSocketAddress> {
-        self.requester.origin_provider().elements()
+        match &self.proxy {
+            Some(proxy) => proxy.clone(),
+            None => self.requester.origin_provider().elements(),
+        }
     }
 
     /// [`ScheduledThreadPoolExecutor`] used to handle the sockets and the [`LookupAction`] callbacks.
