@@ -19,11 +19,14 @@ use crate::entities::class_code::ClassCode;
 use crate::entities::message::Question;
 use crate::entities::record::{RData, Record};
 use crate::entities::record_type::RecordType;
+use crate::errors::unknown_host_error::UnknownHostError;
 use crate::requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
 use crate::utils::address::is_localhost;
 use crate::utils::buffer::check;
 use crate::utils::cache::address_cache_view::CacheNode;
+use crate::utils::lookups::helpers::candidates;
 use crate::utils::lookups::lookup::{address_lookup, record_lookup};
+use crate::utils::lookups::lookup_policy::LookupPolicy;
 use libudp::utils::concurrent::CompletableFuture;
 use std::borrow::Cow;
 use std::io;
@@ -125,6 +128,12 @@ impl Requester {
         if !records.is_empty() {
             return LookupAction::new(CompletableFuture::completed_future(records));
         }
+        // The other types of localhost names have no records and are never asked, RFC 6761, section 6.3.
+        if is_localhost(&question.name) {
+            let error = UnknownHostError::new(format!("Missing record for name {}", question.name));
+            let error = io::Error::new(io::ErrorKind::NotFound, error);
+            return LookupAction::new(CompletableFuture::failed_future(error));
+        }
         let promise = CompletableFuture::new();
         match self.client.channel() {
             Ok(channel) => {
@@ -159,7 +168,7 @@ impl Requester {
             return Ok(Known::Addresses(vec![address]));
         }
         let hostname = encode_idn(host)?;
-        let local = self.local_addresses(&hostname);
+        let local = self.local_addresses(&hostname, self.policy());
         if !local.is_empty() {
             return Ok(Known::Addresses(local));
         }
@@ -169,12 +178,11 @@ impl Requester {
         }
     }
 
-    fn policy(&self) -> crate::utils::lookups::lookup_policy::LookupPolicy {
+    fn policy(&self) -> LookupPolicy {
         self.client.session_config().lookup_policy
     }
 
-    fn local_addresses(&self, name: &str) -> Vec<IpAddr> {
-        let policy = self.policy();
+    fn local_addresses(&self, name: &str, policy: LookupPolicy) -> Vec<IpAddr> {
         let addresses = self.element_provider.elements_by_name(name, policy);
         if addresses.is_empty() && is_localhost(name) {
             vec![policy.loopback()]
@@ -189,8 +197,14 @@ impl Requester {
         if !ipv4 && question.rrtype != RecordType::AAAA {
             return Vec::new();
         }
+        // The type of the question decides the address family, not the lookup policy.
+        let policy = if ipv4 {
+            LookupPolicy::IPV4_ONLY
+        } else {
+            LookupPolicy::IPV6_ONLY
+        };
         let mut records = Vec::new();
-        for address in self.local_addresses(&question.name) {
+        for address in self.local_addresses(&question.name, policy) {
             let rdata = match address {
                 IpAddr::V4(address) if ipv4 => RData::A(address),
                 IpAddr::V6(address) if !ipv4 => RData::Aaaa(address),
@@ -213,24 +227,20 @@ impl Requester {
         additional_records: &[Record],
     ) -> Option<io::Result<Vec<IpAddr>>> {
         let session = self.client.session_config();
-        let mut found = self.cached_addresses(name, additional_records);
-        if found.is_none() && session.ndots != 0 && !name.ends_with('.') {
-            // Only a positive cache entry lets us draw a conclusion about the bare hostname. A negative entry
-            // just means that this specific search domain permutation does not exist, which must neither
-            // short-circuit the remaining search domains nor the lookup of the bare hostname itself.
-            found = session.search.iter().find_map(|scope| {
-                self.cached_addresses(&format!("{name}.{scope}"), additional_records)
-                    .filter(Result::is_ok)
-            });
+        // The names are checked in the order of the lookup. A failure only means that this name does not exist,
+        // the lookup goes on with the next one, but a name that is not cached has to be asked first.
+        let mut last = None;
+        for candidate in candidates(name, &session.search, session.ndots) {
+            match self.cached_addresses(&candidate, additional_records)? {
+                Ok(addresses) => return Some(Ok(addresses)),
+                Err(error) => last = Some(error),
+            }
         }
-        match found? {
-            Ok(addresses) if addresses.is_empty() => None,
-            found => Some(found),
-        }
+        last.map(Err)
     }
 
     // The addresses are selected while the cache is locked, so a hit copies nothing but the addresses.
-    fn cached_addresses(
+    pub(crate) fn cached_addresses(
         &self,
         name: &str,
         additional_records: &[Record],
@@ -239,10 +249,13 @@ impl Requester {
         self.address_cache
             .elements_by_name_with(name, additional_records, |nodes| {
                 let first = nodes.first()?;
-                Some(match first.error() {
-                    Some(cause) => Err(cause),
-                    None => Ok(policy.select(nodes.iter().filter_map(CacheNode::address))),
-                })
+                match first.error() {
+                    Some(cause) => Some(Err(cause)),
+                    None => {
+                        let addresses = policy.select(nodes.iter().filter_map(CacheNode::address));
+                        (!addresses.is_empty()).then_some(Ok(addresses))
+                    }
+                }
             })
     }
 }

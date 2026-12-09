@@ -33,6 +33,7 @@ use std::time::Duration;
 pub(super) struct Failure {
     pub(super) error: Arc<io::Error>,
     pub(super) cacheable: bool,
+    pub(super) nxdomain: bool,
 }
 
 impl Failure {
@@ -40,13 +41,23 @@ impl Failure {
         Self {
             error: Arc::new(error),
             cacheable: false,
+            nxdomain: false,
         }
     }
 
+    /// A negative answer for the type of the question, RFC 2308, section 2.2.
     pub(super) fn cacheable(error: io::Error) -> Self {
         Self {
             cacheable: true,
             ..Self::new(error)
+        }
+    }
+
+    /// A negative answer for every type of the name, RFC 2308, section 2.1.
+    pub(super) fn nxdomain(error: io::Error) -> Self {
+        Self {
+            nxdomain: true,
+            ..Self::cacheable(error)
         }
     }
 }
@@ -107,6 +118,7 @@ pub(super) struct State {
     pub(super) pending: usize,
     pub(super) cause: Option<Failure>,
     pub(super) failure_age: Duration,
+    pub(super) uncertain: bool,
 }
 
 impl Combiner {
@@ -118,6 +130,7 @@ impl Combiner {
                 pending: lookups,
                 cause: None,
                 failure_age: Duration::MAX,
+                uncertain: false,
             }),
             done: CompletableFuture::new(),
         })
@@ -126,11 +139,15 @@ impl Combiner {
     pub(super) fn finish(&self, end: ConnectionData) {
         let finished = {
             let mut state = lock(&self.state);
+            // A type without records and without a negative answer leaves the name open, RFC 2308, section 5.
+            state.uncertain |=
+                end.records.is_empty() && !end.cause.as_ref().is_some_and(|cause| cause.cacheable);
             state.records.extend(end.records);
             state.failure_age = state.failure_age.min(end.failure_age);
+            let rank = |cause: &Failure| u8::from(cause.cacheable) + u8::from(cause.nxdomain);
             match (&state.cause, end.cause) {
                 (_, None) => {}
-                (Some(old), Some(new)) if old.cacheable && !new.cacheable => {}
+                (Some(old), Some(new)) if rank(old) > rank(&new) => {}
                 (_, Some(new)) => state.cause = Some(new),
             }
             state.pending -= 1;
@@ -147,12 +164,21 @@ pub(super) struct ConnectionData {
     pub(super) cause: Option<Failure>,
     pub(super) failure_age: Duration,
     pub(super) priority: bool,
+    /// The smallest TTL of the aliases that were followed, the records behind them may not live longer.
+    pub(super) alias_ttl: u32,
 }
 
 impl ConnectionData {
     pub(super) fn fail(&mut self, work: &mut WorkTask, error: io::Error) {
         work.on_failure(&error);
         self.cause = Some(Failure::new(error));
+    }
+
+    /// Keeps the time for which a negative answer may be cached, at most as long as the aliases that led to it.
+    pub(super) fn keep_age(&mut self, age: Option<Duration>) {
+        let alias = Duration::from_secs(u64::from(self.alias_ttl));
+        let age = age.map_or(Duration::MAX, |age| age.min(alias));
+        self.failure_age = self.failure_age.min(age);
     }
 }
 

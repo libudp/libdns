@@ -168,10 +168,13 @@ impl fmt::Debug for LookupPolicy {
     }
 }
 
-#[cfg(test)]
 impl LookupPolicy {
     pub(crate) const IPV4_ONLY: Self = Self(Self::IPV4);
     pub(crate) const IPV6_ONLY: Self = Self(Self::IPV6);
+}
+
+#[cfg(test)]
+impl LookupPolicy {
     pub(crate) const IPV4_PREFERRED: Self = Self(Self::IPV4 | Self::IPV6 | Self::IPV4_FIRST);
     pub(crate) const IPV6_PREFERRED: Self = Self(Self::IPV4 | Self::IPV6 | Self::IPV6_FIRST);
     pub(crate) const UNORDERED: Self = Self(Self::IPV4 | Self::IPV6);

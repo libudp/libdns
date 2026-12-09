@@ -54,6 +54,7 @@ fn setup_with(
     let fixture = Fixture::configured(|session, _| {
         session.lookup_policy = LookupPolicy::IPV4_ONLY;
         session.default_timeout = Some(Duration::from_secs(1));
+        session.attempts = 1;
         configure(session);
     });
     let config = LookupConfig {
@@ -566,7 +567,180 @@ mod servers {
 
         let error = action.complete().unwrap_err();
         assert!(has_cause(&error), "a timeout says nothing about the host");
+        // The failure is kept for a short time, RFC 9520.
+        assert!(setup.requester.cached("example.com", &[]).unwrap().is_err());
+
+        let uncached = super::setup(&[FIRST], |session| session.failure_expiry = Duration::ZERO);
+        let action = uncached
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+        uncached.fixture.channel.run_tasks();
+        assert!(action.complete().is_err());
+        assert!(uncached.requester.cached("example.com", &[]).is_none());
+    }
+
+    #[test]
+    fn attempts() {
+        let setup = setup(&[FIRST, SECOND], |session| session.attempts = 2);
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+
+        setup.fixture.channel.run_tasks();
+        setup.fixture.channel.run_tasks();
+        let servers: Vec<String> = setup
+            .sent()
+            .iter()
+            .map(|(server, _)| server.to_string())
+            .collect();
+        assert_eq!(servers, [FIRST, SECOND, FIRST]);
+        setup.reply(2, |message| {
+            message.answers = vec![a("example.com.", "192.0.2.7")]
+        });
+
+        assert_eq!(action.complete().unwrap(), [ip("192.0.2.7")]);
+    }
+
+    #[test]
+    fn negative_answer_is_final() {
+        let setup = setup(&[FIRST, SECOND], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+        setup.reply(0, |message| message.authority = vec![soa("example.com.")]);
+
+        assert!(action.complete().is_err());
+        assert_eq!(setup.sent().len(), 1, "the second server is not asked");
+        assert!(setup.requester.cached("example.com", &[]).unwrap().is_err());
+    }
+
+    #[test]
+    fn negative_answer_of_one_type_only() {
+        let both = |session: &mut SessionConfig| {
+            session.lookup_policy = LookupPolicy::UNORDERED;
+            session.failure_expiry = Duration::ZERO;
+        };
+
+        // No A record says nothing about the AAAA records, which timed out.
+        let setup = setup(&[FIRST], both);
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+        setup.reply(0, |message| message.authority = vec![soa("example.com.")]);
+        setup.fixture.channel.run_tasks();
+        assert!(action.complete().is_err());
         assert!(setup.requester.cached("example.com", &[]).is_none());
+
+        // A name that does not exist has no records of any type.
+        let setup = super::setup(&[FIRST], both);
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+        setup.reply(0, nxdomain);
+        setup.fixture.channel.run_tasks();
+        assert!(action.complete().is_err());
+        assert!(setup.requester.cached("example.com", &[]).unwrap().is_err());
+    }
+
+    #[test]
+    fn name_error_behind_alias() {
+        let setup = setup(&[FIRST, SECOND], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("www.example.org"), &[]);
+        setup.reply(0, |message| {
+            message.rcode = ResponseCode::NXDOMAIN;
+            message.answers = vec![record(
+                "www.example.org.",
+                RData::Cname("www.example.com.".to_owned()),
+            )];
+            message.authority = vec![soa("example.com.")];
+        });
+
+        assert!(action.complete().is_err());
+        assert_eq!(setup.sent().len(), 1, "the second server is not asked");
+        assert!(
+            setup
+                .requester
+                .cached("www.example.org", &[])
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn upward_referral() {
+        let setup = setup(&[FIRST], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+        setup.reply(0, |message| {
+            message.authority = vec![record(".", RData::Ns("a.root-servers.net.".to_owned()))];
+            message.additional = vec![a("a.root-servers.net.", "198.41.0.4")];
+        });
+
+        assert!(action.complete().is_err());
+        assert_eq!(setup.sent().len(), 1, "the root servers are not asked");
+    }
+
+    #[test]
+    fn authoritative_answer_is_no_referral() {
+        let setup = setup(&[FIRST], |_| {});
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+        setup.reply(0, |message| {
+            message.authoritative = true;
+            message.authority = vec![record(
+                "example.com.",
+                RData::Ns("ns1.example.com.".to_owned()),
+            )];
+            message.additional = vec![a("ns1.example.com.", "192.0.2.53")];
+        });
+
+        assert!(action.complete().is_err());
+        assert_eq!(setup.sent().len(), 1);
+    }
+
+    #[test]
+    fn localhost_is_never_asked() {
+        let setup = setup(&[FIRST], |_| {});
+        for rrtype in [RecordType::MX, RecordType::AAAA] {
+            let question = Question {
+                name: "localhost.".to_owned(),
+                rrtype,
+                rrclass: ClassCode::IN,
+            };
+            let result = setup.requester.retrieve_records(&question, &[]).complete();
+            if rrtype == RecordType::AAAA {
+                // The type of the question decides, not the IPv4 only policy of the setup.
+                let records = result.unwrap();
+                assert_eq!(records[0].address(), Some(ip("::1")));
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+            }
+        }
+        assert!(setup.sent().is_empty());
+    }
+
+    #[test]
+    fn cache_in_search_order() {
+        let setup = setup(&[FIRST], |session| {
+            session.search = vec!["corp.example.".to_owned()];
+        });
+        let hour = Duration::from_secs(3600);
+        let cache = setup.requester.address_cache();
+        cache.cache("db.example.corp.example.", &[], ip("192.0.2.1"), hour);
+
+        // A name with enough dots is first asked as it is.
+        assert!(setup.requester.cached("db.example", &[]).is_none());
+
+        let error = io::Error::new(io::ErrorKind::NotFound, UnknownHostError::new("db.example"));
+        cache.cache_failure("db.example", &[], &error, hour);
+        assert_eq!(
+            setup.requester.cached("db.example", &[]).unwrap().unwrap(),
+            [ip("192.0.2.1")]
+        );
     }
 
     #[test]

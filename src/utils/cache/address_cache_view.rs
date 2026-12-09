@@ -92,9 +92,32 @@ impl AddressCacheView {
         ttl: Duration,
         now: Instant,
     ) -> CacheNode {
+        let ttl = clamp(ttl, Duration::ZERO, self.negative_ttl);
+        self.put_failure(name, additional_records, cause, ttl, now)
+    }
+
+    /// Caches a failure that is not a negative answer for the provided time, the negative TTL does not apply.
+    pub(crate) fn cache_failure_for(
+        &self,
+        name: &str,
+        additional_records: &[Record],
+        cause: &io::Error,
+        ttl: Duration,
+    ) -> CacheNode {
+        let ttl = ttl.min(MAX_CACHE_TTL);
+        self.put_failure(name, additional_records, cause, ttl, Instant::now())
+    }
+
+    fn put_failure(
+        &self,
+        name: &str,
+        additional_records: &[Record],
+        cause: &io::Error,
+        ttl: Duration,
+        now: Instant,
+    ) -> CacheNode {
         let node = CacheNode::with_failure(name, cause);
-        if !self.negative_ttl.is_zero() && additional_records.is_empty() {
-            let ttl = clamp(ttl, Duration::ZERO, self.negative_ttl);
+        if !ttl.is_zero() && additional_records.is_empty() {
             self.cache
                 .put(&name::normalize(name), node.clone(), false, ttl, now);
         }

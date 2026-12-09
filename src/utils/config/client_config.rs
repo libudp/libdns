@@ -18,6 +18,9 @@ use crate::utils::lookups::lookup_policy::LookupPolicy;
 use crate::utils::socket_policy::SocketPolicy;
 use std::time::Duration;
 
+/// The time for which a failed lookup that is not a negative answer is cached, RFC 9520, section 3.2.
+pub(crate) const DEFAULT_FAILURE_EXPIRY: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionConfig {
     pub(crate) default_timeout: Option<Duration>,
@@ -28,6 +31,8 @@ pub(crate) struct SessionConfig {
     pub(crate) merge_limit: usize,
     pub(crate) max_query_count: Option<usize>,
     pub(crate) early_enabled: bool,
+    pub(crate) attempts: u32,
+    pub(crate) failure_expiry: Duration,
 }
 
 impl SessionConfig {
@@ -47,6 +52,8 @@ impl Default for SessionConfig {
             merge_limit: 0,
             max_query_count: Some(16),
             early_enabled: false,
+            attempts: 2,
+            failure_expiry: DEFAULT_FAILURE_EXPIRY,
         }
     }
 }

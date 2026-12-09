@@ -22,6 +22,10 @@ use std::{env, fs, io};
 
 pub(crate) const DNS_PORT: u16 = 53;
 
+pub(crate) const MAX_NDOTS: u32 = 15;
+const MAX_TIMEOUT: u32 = 30;
+pub(crate) const MAX_ATTEMPTS: u32 = 5;
+
 /// The lookup configuration of the system: the name servers, the search domains and the options of `resolv.conf`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LookupConfig {
@@ -56,10 +60,13 @@ impl LookupConfig {
     /// Creates the [`LookupConfig`] of the system.
     ///
     /// On Windows the name servers of the network adapters are used, on other systems `/etc/resolv.conf`. The
-    /// options of the `RES_OPTIONS` environment variable are applied. If no name server is found, public name
-    /// servers are used.
+    /// search list of the `LOCALDOMAIN` environment variable and the options of `RES_OPTIONS` are applied. If no
+    /// name server is found, public name servers are used.
     pub fn system() -> Self {
         let mut config = system_config();
+        if let Ok(domains) = env::var("LOCALDOMAIN") {
+            config.search = domains.split_whitespace().map(str::to_owned).collect();
+        }
         if let Ok(options) = env::var("RES_OPTIONS") {
             config.apply_options(options.split_whitespace());
         }
@@ -118,10 +125,13 @@ impl LookupConfig {
                     Ok(value) => value,
                     Err(_) => continue,
                 };
+                // The same limits as the resolver of glibc, see resolv.conf(5).
                 match key {
-                    "ndots" => self.ndots = value,
-                    "timeout" => self.timeout = Duration::from_secs(u64::from(value)),
-                    "attempts" => self.attempts = value,
+                    "ndots" => self.ndots = value.min(MAX_NDOTS),
+                    "timeout" => {
+                        self.timeout = Duration::from_secs(u64::from(value.clamp(1, MAX_TIMEOUT)))
+                    }
+                    "attempts" => self.attempts = value.clamp(1, MAX_ATTEMPTS),
                     _ => {}
                 }
             }
@@ -363,5 +373,19 @@ options attempts:4 rotate edns0 timeout:soon
         let mut config = LookupConfig::parse("options ndots:2 attempts:3\n");
         config.apply_options("ndots:5 rotate".split_whitespace());
         assert_eq!((config.ndots, config.attempts, config.rotate), (5, 3, true));
+    }
+
+    #[test]
+    fn limits_of_options() {
+        let config = LookupConfig::parse("options ndots:99 timeout:0 attempts:0\n");
+        assert_eq!(
+            (config.ndots, config.timeout, config.attempts),
+            (15, Duration::from_secs(1), 1)
+        );
+        let config = LookupConfig::parse("options timeout:99 attempts:99\n");
+        assert_eq!(
+            (config.timeout, config.attempts),
+            (Duration::from_secs(30), 5)
+        );
     }
 }

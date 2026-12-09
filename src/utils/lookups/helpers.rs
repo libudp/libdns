@@ -111,6 +111,7 @@ pub(crate) fn cnames(
         names.insert(suffix.clone(), redirect.clone());
     }
 
+    let mut ttls = HashMap::new();
     let rrclass = response.questions.first().map(|question| question.rrclass);
     for record in &response.answers {
         let RData::Cname(target) = &record.rdata else {
@@ -125,19 +126,77 @@ pub(crate) fn cnames(
         if from == to || (redirect.is_some() && from == suffix) {
             continue;
         }
-
-        if is_subdomain(&from, &suffix) {
-            let authoritative = response.authoritative && from == suffix;
-            cname_cache.cache(
-                &from,
-                &to,
-                authoritative,
-                Duration::from_secs(u64::from(record.ttl)),
-            );
-        }
+        ttls.insert(from.clone(), record.ttl);
         names.insert(from, to);
     }
+
+    // Only the aliases on the chain of the question are cached, the others are not part of the answer.
+    let mut value = &suffix;
+    for _ in 0..names.len() {
+        let Some(next) = names.get(value) else {
+            break;
+        };
+        if let Some(&ttl) = ttls.get(value).filter(|_| is_subdomain(value, &suffix)) {
+            let authoritative = response.authoritative && *value == suffix;
+            cname_cache.cache(
+                value,
+                next,
+                authoritative,
+                Duration::from_secs(u64::from(ttl)),
+            );
+        }
+        value = next;
+    }
     Ok(names)
+}
+
+/// The names that are tried in turn for the provided name, see `search` and `ndots` in resolv.conf(5).
+pub(crate) fn candidates(name: &str, search: &[String], ndots: u32) -> Vec<String> {
+    if search.is_empty() || name.ends_with('.') {
+        return vec![name.to_owned()];
+    }
+    let mut candidates: Vec<String> = search
+        .iter()
+        .map(|scope| format!("{name}.{scope}"))
+        .collect();
+    if name.matches('.').count() < ndots as usize {
+        candidates.push(name.to_owned());
+    } else {
+        candidates.insert(0, name.to_owned());
+    }
+    candidates
+}
+
+/// The last name of the chain of aliases from the provided name.
+pub(crate) fn chain_end(name: &str, names: &HashMap<String, String>) -> String {
+    let mut value = qualified(name);
+    for _ in 0..names.len() {
+        match names.get(&value) {
+            Some(next) => value = next.clone(),
+            None => break,
+        }
+    }
+    value
+}
+
+/// The smallest TTL of the aliases on the chain from the provided name, the records behind them may not be kept
+/// longer than the aliases.
+pub(crate) fn alias_ttl(name: &str, response: &Message, names: &HashMap<String, String>) -> u32 {
+    let from = qualified(name);
+    response
+        .answers
+        .iter()
+        .filter(|record| match &record.rdata {
+            RData::Cname(_) => {
+                let owner = qualified(&record.name);
+                names.contains_key(&owner) && (owner == from || leads_to(&from, &owner, names))
+            }
+            RData::Dname(_) => names.contains_key(&from) && is_subdomain(&from, &record.name),
+            _ => false,
+        })
+        .map(|record| record.ttl)
+        .min()
+        .unwrap_or(u32::MAX)
 }
 
 fn redirect(
@@ -433,6 +492,67 @@ mod tests {
             let name = format!("{}.example.com.", "w".repeat(60));
             let error = cnames(&name, &response, &cache()).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        }
+    }
+
+    mod chains {
+        use super::*;
+
+        #[test]
+        fn caches_the_chain_only() {
+            let cache = cache();
+            let response = Message {
+                answers: vec![
+                    cname("www.example.com.", "web.www.example.com."),
+                    cname("web.www.example.com.", "cdn.example.net."),
+                    cname("other.www.example.com.", "evil.example.net."),
+                ],
+                ..Message::default()
+            };
+            cnames("www.example.com.", &response, &cache).unwrap();
+
+            assert!(cache.element_by_name("web.www.example.com.").is_some());
+            assert_eq!(cache.element_by_name("other.www.example.com."), None);
+        }
+
+        #[test]
+        fn end_and_ttl() {
+            let mut response = Message {
+                answers: vec![
+                    cname("www.example.com.", "web.example.com."),
+                    cname("web.example.com.", "cdn.example.net."),
+                    cname("other.example.com.", "evil.example.net."),
+                ],
+                ..Message::default()
+            };
+            response.answers[1].ttl = 5;
+            response.answers[2].ttl = 1;
+            let names = cnames("www.example.com", &response, &cache()).unwrap();
+
+            assert_eq!(chain_end("WWW.example.com", &names), "cdn.example.net.");
+            assert_eq!(chain_end("example.org", &names), "example.org.");
+            assert_eq!(alias_ttl("www.example.com", &response, &names), 5);
+            assert_eq!(alias_ttl("example.org", &response, &names), u32::MAX);
+        }
+
+        #[test]
+        fn search_candidates() {
+            let search = ["a.example".to_owned(), "b.example".to_owned()];
+            assert_eq!(
+                candidates("db", &search, 1),
+                ["db.a.example", "db.b.example", "db"]
+            );
+            assert_eq!(
+                candidates("db.x", &search, 1),
+                ["db.x", "db.x.a.example", "db.x.b.example"]
+            );
+            // With 0 the name is asked first, the search domains still follow.
+            assert_eq!(
+                candidates("db", &search, 0),
+                ["db", "db.a.example", "db.b.example"]
+            );
+            assert_eq!(candidates("db.", &search, 1), ["db."]);
+            assert_eq!(candidates("db", &[], 1), ["db"]);
         }
     }
 }

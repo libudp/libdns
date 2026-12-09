@@ -29,9 +29,11 @@ use crate::requests::requester::Requester;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::config::lookup_config::DNS_PORT;
 use crate::utils::lock::lock;
+use crate::utils::lookups::helpers::{
+    alias_ttl, candidates, chain_end, cnames, leads_to, negative, resolve,
+};
 use crate::utils::lookups::origin_history::OriginHistory;
-use crate::utils::lookups::response_util::{cnames, leads_to, negative, resolve};
-use crate::utils::name::qualified;
+use crate::utils::name::{is_subdomain, qualified};
 use crate::utils::task::run_async;
 use libudp::utils::concurrent::{CompletableFuture, Outcome};
 use log::debug;
@@ -185,18 +187,9 @@ impl Lookup {
 
     async fn search(self: &Arc<Self>) -> io::Result<Vec<Record>> {
         let session = self.requester().client().session_config();
-        if session.search.is_empty() || session.ndots == 0 || self.name.ends_with('.') {
+        let candidates = candidates(&self.name, &session.search, session.ndots);
+        if candidates.len() == 1 {
             return self.lookup(&self.name).await;
-        }
-        let mut candidates: Vec<String> = session
-            .search
-            .iter()
-            .map(|scope| format!("{}.{scope}", self.name))
-            .collect();
-        if self.name.matches('.').count() < session.ndots as usize {
-            candidates.push(self.name.clone());
-        } else {
-            candidates.insert(0, self.name.clone());
         }
 
         let mut last = None;
@@ -233,7 +226,7 @@ impl Lookup {
         if self.is_caching() {
             cached = self
                 .requester()
-                .cached(name, &self.context.additional_records);
+                .cached_addresses(name, &self.context.additional_records);
         }
         match cached {
             Some(cached) => Ok(cached?
@@ -266,35 +259,42 @@ impl Lookup {
         combiner.done.clone().await.ok();
         combiner.stopped.store(true, Ordering::SeqCst);
 
-        let (records, cause, failure_age) = {
+        let (records, cause, failure_age, uncertain) = {
             let mut state = lock(&combiner.state);
             (
                 std::mem::take(&mut state.records),
                 state.cause.take(),
                 state.failure_age,
+                state.uncertain,
             )
         };
         if !records.is_empty() {
             return Ok(records);
         }
         let message = format!("Could not resolve {name}!");
-        let mut cacheable = false;
+        let mut ttl = None;
         let error = match cause {
             Some(cause) => {
-                cacheable = cause.cacheable;
+                let negative = cause.nxdomain || (cause.cacheable && !uncertain);
+                // Other failures are kept for a short time to not flood the servers, RFC 2308, section 7, and
+                // RFC 9520.
+                ttl = Some(negative.then_some(failure_age));
                 UnknownHostError::with_cause(message, ContextError::shared(cause.error))
             }
             None => UnknownHostError::new(message),
         };
         let error = io::Error::new(io::ErrorKind::NotFound, error);
-        if cacheable && self.is_caching() {
-            // Only cache if the failure was not because of an IO error / timeout that was caused by the query itself.
-            self.requester().address_cache().cache_failure(
-                name,
-                &self.context.additional_records,
-                &error,
-                failure_age,
-            );
+        let cancelled = self.context.is_cancelled.load(Ordering::SeqCst);
+        if let Some(ttl) = ttl.filter(|_| self.is_caching() && !cancelled) {
+            let cache = self.requester().address_cache();
+            let records = &self.context.additional_records;
+            match ttl {
+                Some(ttl) => cache.cache_failure(name, records, &error, ttl),
+                None => {
+                    let expiry = self.requester().client().session_config().failure_expiry;
+                    cache.cache_failure_for(name, records, &error, expiry)
+                }
+            };
         }
         Err(error)
     }
@@ -315,9 +315,20 @@ impl Lookup {
             cause: None,
             failure_age: Duration::MAX,
             priority: false,
+            alias_ttl: u32::MAX,
         };
+        let attempts = self.requester().client().session_config().attempts;
+        let mut round = 1;
         let mut index = 0;
-        while index < origins.len() && !self.is_stopped(&combiner) {
+        while !self.is_stopped(&combiner) {
+            if index >= origins.len() {
+                // The servers are asked again until the attempts are used up, see `attempts` in resolv.conf(5).
+                if round >= attempts || origins.is_empty() {
+                    break;
+                }
+                round += 1;
+                index = 0;
+            }
             let socket = origins[index].socket_addr();
             if socket.is_none() {
                 let host = origins[index].host_string().into_owned();
@@ -363,12 +374,12 @@ impl Lookup {
                 Step::Cancel | Step::Done => break,
                 Step::Redirect(list) => {
                     origins = list;
-                    index = 0;
+                    (index, round) = (0, 1);
                 }
                 Step::Follow(alias, list) => {
                     question = alias;
                     origins = list;
-                    index = 0;
+                    (index, round) = (0, 1);
                 }
             }
         }
@@ -455,11 +466,7 @@ impl Lookup {
         }
 
         // Check if we have answers, if not this may be a non authority NS and so redirects must be handled.
-        let mut referral = None;
-        if response.answers.is_empty() {
-            referral = OriginHistory::parse(&question.name, response);
-        }
-        if let Some(history) = referral {
+        if let Some(history) = self.referral(server, question, response) {
             // The returned list may contain unresolved addresses that will be resolved on the fly.
             let list = self.history(server, question, response, history);
             work.on_channel_update_parent(&list);
@@ -488,33 +495,42 @@ impl Lookup {
         // We followed a CNAME chain that was part of the response without any extra queries. This is checked
         // before the answers are moved out of the response.
         let mentioned = names.is_empty() || self.is_mentioned(question, response, &names);
+        end.alias_ttl = end
+            .alias_ttl
+            .min(alias_ttl(&question.name, response, &names));
         let answers = std::mem::take(&mut response.answers);
-        let records = self.records(work, question, answers, &names, cache_name);
-        let success = !records.is_empty() && mentioned;
+        let records = self.records(work, question, answers, &names, cache_name, end.alias_ttl);
+        let found = !records.is_empty();
         // If we found the correct result we can just stop here without following any extra CNAME records in the
         // response.
-        if success {
+        if found && mentioned {
             end.priority = records.iter().any(|record| self.is_priority(record));
             end.records.extend(records);
             work.on_success();
             return Step::Done;
         }
         end.records.extend(records);
-        if names.is_empty() {
-            let age = negative(&question.name, response);
-            end.failure_age = end.failure_age.min(age.unwrap_or(Duration::MAX));
+        // A negative answer with the SOA record of the zone is final, also at the end of a chain of aliases,
+        // RFC 2308, section 2.2.
+        let age = negative(&chain_end(&question.name, &names), response);
+        if names.is_empty() || (!found && age.is_some()) {
+            end.keep_age(age);
             debug!("Missing record for name {}", question.name);
             let error = io::Error::new(
                 io::ErrorKind::NotFound,
                 UnknownHostError::new(format!("Missing record for name {}", question.name)),
             );
             work.on_failure(&error);
-            end.cause = Some(if age.is_some() {
-                Failure::cacheable(error)
-            } else {
-                Failure::new(error)
-            });
-            return Step::Skip;
+            return match age {
+                Some(_) => {
+                    end.cause = Some(Failure::cacheable(error));
+                    Step::Cancel
+                }
+                None => {
+                    end.cause = Some(Failure::new(error));
+                    Step::Skip
+                }
+            };
         }
         // We also got a CNAME so we need to ensure we also query it.
         work.on_success();
@@ -528,12 +544,17 @@ impl Lookup {
         response: &Message,
         end: &mut ConnectionData,
     ) -> Step {
-        let age = negative(&question.name, response);
-        end.failure_age = end.failure_age.min(age.unwrap_or(Duration::MAX));
+        // The name error is about the last name of the chain of aliases, RFC 2308, section 2.1.
+        let names = cnames(&question.name, response, self.cname_cache()).unwrap_or_default();
+        end.alias_ttl = end
+            .alias_ttl
+            .min(alias_ttl(&question.name, response, &names));
+        let age = negative(&chain_end(&question.name, &names), response);
+        end.keep_age(age);
         debug!("Unknown Domain: {}", question.name);
         work.on_failure(&unknown_domain());
         if age.is_some() {
-            end.cause = Some(Failure::cacheable(unknown_domain()));
+            end.cause = Some(Failure::nxdomain(unknown_domain()));
             Step::Cancel
         } else if !response.authoritative {
             // Try with the next server if is not authoritative for the domain.
@@ -606,6 +627,7 @@ impl Lookup {
         answers: Vec<Record>,
         names: &HashMap<String, String>,
         cache_name: &str,
+        alias_ttl: u32,
     ) -> Vec<Record> {
         let from = question.name.to_ascii_lowercase();
         let mut records = Vec::new();
@@ -628,7 +650,7 @@ impl Lookup {
                     cache_name,
                     &self.context.additional_records,
                     address,
-                    Duration::from_secs(u64::from(record.ttl)),
+                    Duration::from_secs(u64::from(record.ttl.min(alias_ttl))),
                 );
             }
             records.push(record);
@@ -694,6 +716,39 @@ impl Lookup {
         Vec::new()
     }
 
+    /// The zone the server was asked for, the root zone for the configured servers.
+    fn owner(&self, server: &InetSocketAddress) -> Option<String> {
+        match server.host() {
+            None => Some(".".to_owned()),
+            Some(host) => lock(&self.context.owners)
+                .get(&host.to_ascii_lowercase())
+                .cloned(),
+        }
+    }
+
+    /// A referral is a response without answers, without authority and without SOA record, whose name servers
+    /// are below the zone of the server, RFC 1034, section 4.3.2, and RFC 2308, section 2.2.
+    fn referral(
+        &self,
+        server: &InetSocketAddress,
+        question: &Question,
+        response: &Message,
+    ) -> Option<OriginHistory> {
+        let negative = response
+            .authority
+            .iter()
+            .any(|record| record.rrtype == RecordType::SOA);
+        if !response.answers.is_empty() || response.authoritative || negative {
+            return None;
+        }
+        let history = OriginHistory::parse(&question.name, response)?;
+        let below = match (self.owner(server), history.owner()) {
+            (Some(owner), Some(zone)) => zone != qualified(&owner) && is_subdomain(zone, &owner),
+            _ => true,
+        };
+        below.then_some(history)
+    }
+
     fn history(
         &self,
         server: &InetSocketAddress,
@@ -701,13 +756,7 @@ impl Lookup {
         response: &Message,
         mut history: OriginHistory,
     ) -> Vec<InetSocketAddress> {
-        let owner = match server.host() {
-            None => Some(".".to_owned()),
-            Some(host) => lock(&self.context.owners)
-                .get(&host.to_ascii_lowercase())
-                .cloned(),
-        };
-        if let Some(zone) = owner {
+        if let Some(zone) = self.owner(server) {
             history.set_owner(&zone);
         }
         let cache = self.requester().origin_cache();
