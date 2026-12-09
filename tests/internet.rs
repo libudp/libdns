@@ -173,8 +173,9 @@ fn tcp_fallback() {
 
 #[test]
 #[ignore = "needs the internet"]
-fn without_shared_socket() {
+fn casing_without_shared_socket() {
     let manager = builder(GOOGLE)
+        .set_casing_checks_enabled(true)
         .set_socket_policy(libudp_dns::SocketPolicy::None)
         .build()
         .unwrap();

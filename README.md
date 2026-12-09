@@ -34,8 +34,8 @@ settings for the sockets, the caches, the lookups and the hooks it wants to use:
 * `set_search` and `set_ndots` - Choose the search domains, and how many dots a name needs to be asked as it is first
 * `set_deep_lookup_enabled`, `set_early_enabled` and `set_merge_limit` - Choose whether the servers may look up
   recursively, whether a lookup completes with the preferred IP version, and how many equal queries are asked once
-* `set_max_buffer_size` and `set_extension_enabled` - Choose the size of the packets that are read, and whether the EDNS
-  record is sent
+* `set_max_buffer_size`, `set_extension_enabled` and `set_casing_checks_enabled` - Choose the size of the packets that
+  are read, whether the EDNS record is sent, and whether the case of the names is randomized and checked
 * `set_event_pool`, `set_element_provider` and `set_origin_provider` - Choose the thread pool of the sockets, the source
   of the hosts, and the source of the name servers
 * `add_connection_listener` and `set_proxy` - Choose the listeners that follow every query, and the servers every query

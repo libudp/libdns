@@ -270,6 +270,14 @@ impl Requester {
         promise: CompletableFuture<InteractionCallbackResponse>,
         listener: Chain,
     ) {
+        let question = if self.client.socket_config().casing_checks_enabled {
+            Question {
+                name: name::randomize_case(&question.name),
+                ..question
+            }
+        } else {
+            question
+        };
         Request::new(
             Arc::clone(&self.client),
             Arc::clone(channel),

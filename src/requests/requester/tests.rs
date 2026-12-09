@@ -440,6 +440,19 @@ mod queries {
             .handle_response(response(id, "example.com."), Transport::Udp);
         assert_eq!(result.get().unwrap().message().xid, id);
     }
+
+    #[test]
+    fn casing() {
+        let fixture = Fixture::configured(|_, socket| socket.casing_checks_enabled = true);
+        let requester = requester(&fixture, Hosts::default(), &cache());
+        let name = "abcdefghijklmnopqrstuvwxyz.example.";
+
+        requester.request(server(), question(name), Vec::new());
+
+        let sent = &fixture.channel.written()[0].questions[0].name;
+        assert!(sent.eq_ignore_ascii_case(name));
+        assert_ne!(sent, name);
+    }
 }
 
 mod merging {

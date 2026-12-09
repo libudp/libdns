@@ -56,6 +56,7 @@ pub(crate) struct SocketConfig {
     pub(crate) retry_on_timeout: bool,
     pub(crate) max_buffer_size: u16,
     pub(crate) extension_enabled: bool,
+    pub(crate) casing_checks_enabled: bool,
     pub(crate) socket_policy: SocketPolicy,
 }
 
@@ -66,6 +67,7 @@ impl Default for SocketConfig {
             retry_on_timeout: false,
             max_buffer_size: 4096,
             extension_enabled: true,
+            casing_checks_enabled: false,
         }
     }
 }

@@ -564,6 +564,7 @@ fn builder_settings() {
         .set_max_query_count(4)
         .set_max_buffer_size(1232)
         .set_extension_enabled(false)
+        .set_casing_checks_enabled(true)
         .set_early_enabled(true)
         .set_deep_lookup_enabled(false)
         .set_request_timeout_retry(true)
@@ -577,6 +578,7 @@ fn builder_settings() {
     assert_eq!(manager.max_query_count(), Some(4));
     assert_eq!(manager.max_buffer_size(), 1232);
     assert!(!manager.is_extension_enabled());
+    assert!(manager.is_casing_checks_enabled());
     assert!(manager.is_early_enabled());
     assert!(!manager.is_deep_lookup_enabled());
     assert!(manager.is_retry_on_timeout());
@@ -609,6 +611,7 @@ fn config_defaults() {
     assert_eq!(manager.max_query_count(), Some(16));
     assert_eq!(manager.max_buffer_size(), 4096);
     assert!(manager.is_extension_enabled());
+    assert!(!manager.is_casing_checks_enabled());
     assert_eq!(manager.origins()[0].socket_addr(), Some(server.address));
     manager.shutdown_now();
 }
