@@ -216,13 +216,22 @@ fn missing_host() {
         )];
         Some(message)
     });
-    let manager = builder(&server).build().unwrap();
+    let manager = builder(&server)
+        .set_error_cache_expiry(Duration::from_secs(60))
+        .build()
+        .unwrap();
 
     let error = manager
         .retrieve_by_name("missing.example.com")
         .complete()
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
+
+    let cached = manager
+        .retrieve_by_name("missing.example.com")
+        .complete()
+        .unwrap_err();
+    assert_eq!(cached.kind(), io::ErrorKind::NotFound);
     assert_eq!(server.queries(), 1);
     manager.shutdown_now();
 }
@@ -452,6 +461,14 @@ fn bad_settings() {
     let zero = builder(&server).set_max_buffer_size(0).build();
     assert_eq!(
         zero.err().map(|error| error.kind()),
+        Some(io::ErrorKind::InvalidInput)
+    );
+
+    let range = builder(&server)
+        .set_required_range(Duration::from_secs(10), Duration::from_secs(1))
+        .build();
+    assert_eq!(
+        range.err().map(|error| error.kind()),
         Some(io::ErrorKind::InvalidInput)
     );
 }
