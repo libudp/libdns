@@ -554,7 +554,7 @@ impl Lookup {
         end: &mut ConnectionData,
     ) -> Step {
         let mut target = None;
-        let mut next = question.name.to_lowercase();
+        let mut next = question.name.to_ascii_lowercase();
         while let Some(alias) = names.remove(&next) {
             target = Some(alias.clone());
             next = alias;
@@ -607,7 +607,7 @@ impl Lookup {
         names: &HashMap<String, String>,
         cache_name: &str,
     ) -> Vec<Record> {
-        let from = question.name.to_lowercase();
+        let from = question.name.to_ascii_lowercase();
         let mut records = Vec::new();
         for record in answers {
             let address = record.address();
@@ -617,6 +617,7 @@ impl Lookup {
             }
             let skipped = rejected
                 || !self.types.contains(&record.rrtype)
+                || !answers_question(question, &record)
                 || !self.is_valid(&from, &record, names)
                 || (self.is_caching() && address.is_none());
             if skipped {
@@ -642,15 +643,15 @@ impl Lookup {
         response: &Message,
         names: &HashMap<String, String>,
     ) -> bool {
-        let from = question.name.to_lowercase();
+        let from = question.name.to_ascii_lowercase();
         response.answers.iter().any(|record| {
-            let to = record.name.to_lowercase();
+            let to = record.name.to_ascii_lowercase();
             self.types.contains(&record.rrtype) && to != from && leads_to(&from, &to, names)
         })
     }
 
     fn is_valid(&self, from: &str, record: &Record, names: &HashMap<String, String>) -> bool {
-        let to = record.name.to_lowercase();
+        let to = record.name.to_ascii_lowercase();
         from == to
             || leads_to(from, &to, names)
             || self
@@ -761,6 +762,12 @@ fn unknown_domain() -> io::Error {
         io::ErrorKind::NotFound,
         UnknownHostError::new("Unknown Domain"),
     )
+}
+
+/// Whether the type and the class of the record match the question, RFC 1035, section 4.3.2.
+fn answers_question(question: &Question, record: &Record) -> bool {
+    (question.rrtype == RecordType::ANY || record.rrtype == question.rrtype)
+        && (question.rrclass == ClassCode::ANY || record.rrclass == question.rrclass)
 }
 
 #[cfg(test)]

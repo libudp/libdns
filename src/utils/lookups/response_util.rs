@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::entities::class_code::ClassCode;
 use crate::entities::message::Message;
 use crate::entities::record::RData;
 use crate::errors::unknown_host_error::UnknownHostError;
@@ -110,10 +111,15 @@ pub(crate) fn cnames(
         names.insert(suffix.clone(), redirect.clone());
     }
 
+    let rrclass = response.questions.first().map(|question| question.rrclass);
     for record in &response.answers {
         let RData::Cname(target) = &record.rdata else {
             continue;
         };
+        // An alias of another class says nothing about the name of the question.
+        if rrclass.is_some_and(|rrclass| rrclass != ClassCode::ANY && rrclass != record.rrclass) {
+            continue;
+        }
         let from = qualified(&record.name);
         let to = qualified(target);
         if from == to || (redirect.is_some() && from == suffix) {
@@ -152,7 +158,7 @@ fn redirect(
         let value = if target == "." {
             prefix.to_owned()
         } else {
-            format!("{prefix}{}", target.to_lowercase())
+            format!("{prefix}{}", target.to_ascii_lowercase())
         };
         if value.len() >= 255 {
             return Err(io::Error::new(

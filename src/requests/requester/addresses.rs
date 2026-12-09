@@ -25,6 +25,7 @@ use crate::utils::buffer::check;
 use crate::utils::cache::address_cache_view::CacheNode;
 use crate::utils::lookups::lookup::{address_lookup, record_lookup};
 use libudp::utils::concurrent::CompletableFuture;
+use std::borrow::Cow;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -111,6 +112,15 @@ impl Requester {
         question: &Question,
         additional_records: &[Record],
     ) -> RecordLookupAction {
+        // The names of the queries are made of A-labels, RFC 5891, section 5.
+        let question = &match ascii_question(question) {
+            Ok(question) => question,
+            Err(error) => {
+                let promise = CompletableFuture::new();
+                promise.complete_exceptionally(error);
+                return LookupAction::new(promise);
+            }
+        };
         let records = self.records(question);
         if !records.is_empty() {
             return LookupAction::new(CompletableFuture::completed_future(records));
@@ -243,6 +253,16 @@ fn parse_address(host: &str) -> Option<IpAddr> {
         host = &host[1..host.len() - 1];
     }
     host.parse().ok()
+}
+
+fn ascii_question(question: &Question) -> io::Result<Cow<'_, Question>> {
+    if question.name.is_ascii() {
+        return Ok(Cow::Borrowed(question));
+    }
+    Ok(Cow::Owned(Question {
+        name: encode_idn(&question.name)?,
+        ..question.clone()
+    }))
 }
 
 fn encode_idn(input: &str) -> io::Result<String> {
