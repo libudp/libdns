@@ -25,6 +25,7 @@ pub(crate) struct SessionConfig {
     pub(crate) search: Vec<String>,
     pub(crate) ndots: u32,
     pub(crate) max_query_count: Option<usize>,
+    pub(crate) early_enabled: bool,
 }
 
 impl SessionConfig {
@@ -42,6 +43,7 @@ impl Default for SessionConfig {
             search: Vec::new(),
             ndots: 1,
             max_query_count: Some(16),
+            early_enabled: false,
         }
     }
 }

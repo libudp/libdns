@@ -314,6 +314,7 @@ impl Lookup {
             records: Vec::new(),
             cause: None,
             failure_age: Duration::MAX,
+            priority: false,
         };
         let mut index = 0;
         while index < origins.len() && !self.is_stopped(&combiner) {
@@ -491,6 +492,7 @@ impl Lookup {
         // If we found the correct result we can just stop here without following any extra CNAME records in the
         // response.
         if success {
+            end.priority = records.iter().any(|record| self.is_priority(record));
             end.records.extend(records);
             work.on_success();
             return Step::Done;
@@ -579,6 +581,19 @@ impl Lookup {
                 end.fail(work, error);
                 Step::Cancel
             }
+        }
+    }
+
+    fn is_priority(&self, record: &Record) -> bool {
+        let session = self.requester().client().session_config();
+        if !self.is_caching() || !session.early_enabled {
+            return false;
+        }
+        match record.address() {
+            Some(address) => {
+                address.to_canonical().is_ipv6() == session.lookup_policy.prefers_ipv6()
+            }
+            None => false,
         }
     }
 

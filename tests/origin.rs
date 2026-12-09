@@ -427,6 +427,7 @@ fn builder_settings() {
         .set_max_query_count(4)
         .set_max_buffer_size(1232)
         .set_extension_enabled(false)
+        .set_early_enabled(true)
         .set_deep_lookup_enabled(false)
         .build()
         .unwrap();
@@ -437,6 +438,7 @@ fn builder_settings() {
     assert_eq!(manager.max_query_count(), Some(4));
     assert_eq!(manager.max_buffer_size(), 1232);
     assert!(!manager.is_extension_enabled());
+    assert!(manager.is_early_enabled());
     assert!(!manager.is_deep_lookup_enabled());
     assert_eq!(
         manager.lookup_policy(),

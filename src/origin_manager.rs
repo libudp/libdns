@@ -94,6 +94,11 @@ impl OriginManager {
         self.client.session_config().deep_lookup_enabled
     }
 
+    /// See [`DefaultOriginManagerBuilder::set_early_enabled`](crate::DefaultOriginManagerBuilder::set_early_enabled).
+    pub fn is_early_enabled(&self) -> bool {
+        self.client.session_config().early_enabled
+    }
+
     /// This value is the maximum amount of queries that a single lookup may send.
     ///
     /// Can be set using [`DefaultOriginManagerBuilder::set_max_query_count`].

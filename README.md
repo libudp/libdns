@@ -29,7 +29,8 @@ settings for the sockets, the caches, the lookups and the hooks it wants to use:
 * `set_address_cache`, `set_cname_cache` and `set_origin_cache` - Choose the caches of the results, or
   `set_required_range` and `set_error_cache_expiry` to choose how long the default ones keep them
 * `set_search` and `set_ndots` - Choose the search domains, and how many dots a name needs to be asked as it is first
-* `set_deep_lookup_enabled` - Choose whether the servers may look up recursively
+* `set_deep_lookup_enabled` and `set_early_enabled` - Choose whether the servers may look up recursively, and whether a
+  lookup completes with the preferred IP version
 * `set_max_buffer_size` and `set_extension_enabled` - Choose the size of the packets that are read, and whether the EDNS
   record is sent
 * `set_event_pool`, `set_element_provider` and `set_origin_provider` - Choose the thread pool of the sockets, the source
