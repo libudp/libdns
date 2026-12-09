@@ -65,6 +65,7 @@ impl Default for SessionSettings {
 #[derive(Default)]
 struct CacheSettings {
     address: Option<Arc<AddressCacheView>>,
+    cname: Option<Arc<GlobalCacheView>>,
     required_range: Option<(Duration, Duration)>,
     error_expiry: Option<Duration>,
 }
@@ -122,6 +123,12 @@ impl DefaultOriginManagerBuilder {
     /// [`set_error_cache_expiry`](Self::set_error_cache_expiry) are ignored for this cache.
     pub fn set_address_cache(mut self, cache: Arc<AddressCacheView>) -> Self {
         self.caches.address = Some(cache);
+        self
+    }
+
+    /// Sets the [`GlobalCacheView`] for the aliases, see [`set_address_cache`](Self::set_address_cache).
+    pub fn set_cname_cache(mut self, cache: Arc<GlobalCacheView>) -> Self {
+        self.caches.cname = Some(cache);
         self
     }
 
@@ -317,11 +324,15 @@ impl DefaultOriginManagerBuilder {
             }
         };
         note(self.caches.address.is_some(), "address_cache");
+        note(self.caches.cname.is_some(), "cname_cache");
         let address_cache = match self.caches.address.take() {
             Some(cache) => cache,
             None => Arc::new(AddressCacheView::new(min, max, failure)?),
         };
-        let cname_cache = Arc::new(GlobalCacheView::new(min, max)?);
+        let cname_cache = match self.caches.cname.take() {
+            Some(cache) => cache,
+            None => Arc::new(GlobalCacheView::new(min, max)?),
+        };
         let origin_cache = Arc::new(
             OriginCacheView::new(min, max)?
                 // Comparator that ensures we will try first to use the nameservers that use our preferred address type.

@@ -27,6 +27,7 @@ use crate::requests::requester::Requester;
 use crate::requests::socket_client::SocketClient;
 use crate::utils::address::is_unsafe;
 use crate::utils::cache::address_cache_view::AddressCacheView;
+use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::cache::origin_cache_view::OriginCacheView;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use libudp::utils::concurrent::CompletableFuture;
@@ -54,6 +55,11 @@ impl OriginManager {
     /// [`AddressCacheView`] of all cached addresses.
     pub fn address_cache(&self) -> &AddressCacheView {
         self.requester.address_cache()
+    }
+
+    /// [`GlobalCacheView`] of all cached aliases.
+    pub fn cname_cache(&self) -> &GlobalCacheView {
+        self.requester.cname_cache()
     }
 
     /// [`OriginCacheView`] of all cached origins.
