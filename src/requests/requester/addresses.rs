@@ -15,14 +15,19 @@
  */
 
 use super::Requester;
+use crate::entities::class_code::ClassCode;
 use crate::entities::message::Question;
-use crate::entities::record::Record;
+use crate::entities::record::{RData, Record};
+use crate::entities::record_type::RecordType;
 use crate::requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
 use crate::utils::lookups::lookup::{address_lookup, record_lookup};
 use libudp::utils::concurrent::CompletableFuture;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
+
+// Use a fairly large TTL (1 day, i.e. 86400 seconds).
+const ELEMENT_TTL: u32 = 24 * 60 * 60;
 
 enum Known {
     Addresses(Vec<IpAddr>),
@@ -103,6 +108,10 @@ impl Requester {
         question: &Question,
         additional_records: &[Record],
     ) -> RecordLookupAction {
+        let records = self.records(question);
+        if !records.is_empty() {
+            return LookupAction::new(CompletableFuture::completed_future(records));
+        }
         let promise = CompletableFuture::new();
         match self.client.channel() {
             Ok(channel) => {
@@ -136,14 +145,47 @@ impl Requester {
         if let Some(address) = parse_address(host) {
             return Ok(Known::Addresses(vec![address]));
         }
-        match self.cached(host, additional_records) {
+        let hostname = host.to_owned();
+        let local = self.local_addresses(&hostname);
+        if !local.is_empty() {
+            return Ok(Known::Addresses(local));
+        }
+        match self.cached(&hostname, additional_records) {
             Some(addresses) => addresses.map(Known::Addresses),
-            None => Ok(Known::Ask(host.to_owned())),
+            None => Ok(Known::Ask(hostname)),
         }
     }
 
     fn policy(&self) -> crate::utils::lookups::lookup_policy::LookupPolicy {
         self.client.session_config().lookup_policy
+    }
+
+    fn local_addresses(&self, name: &str) -> Vec<IpAddr> {
+        self.element_provider.elements_by_name(name, self.policy())
+    }
+
+    fn records(&self, question: &Question) -> Vec<Record> {
+        // Respect /etc/hosts as well if the record type is A or AAAA.
+        let ipv4 = question.rrtype == RecordType::A;
+        if !ipv4 && question.rrtype != RecordType::AAAA {
+            return Vec::new();
+        }
+        let mut records = Vec::new();
+        for address in self.local_addresses(&question.name) {
+            let rdata = match address {
+                IpAddr::V4(address) if ipv4 => RData::A(address),
+                IpAddr::V6(address) if !ipv4 => RData::Aaaa(address),
+                _ => continue,
+            };
+            records.push(Record {
+                name: question.name.clone(),
+                rrtype: question.rrtype,
+                rrclass: ClassCode::IN,
+                ttl: ELEMENT_TTL,
+                rdata,
+            });
+        }
+        records
     }
 
     pub(crate) fn cached(

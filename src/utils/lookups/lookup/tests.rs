@@ -18,6 +18,7 @@ use super::*;
 use crate::entities::record::RData;
 use crate::errors::unknown_host_error::has_cause;
 use crate::hooks::connection_listener::ConnectionListener;
+use crate::hooks::default_element_provider::DefaultElementProvider;
 use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::DefaultOriginProvider;
 use crate::interactions::request::tests::Fixture;
@@ -62,6 +63,7 @@ fn setup_with(
     let hour = Duration::from_secs(3600);
     let requester = Requester::new(
         fixture.client.clone(),
+        Arc::new(DefaultElementProvider::parse("")),
         Arc::new(AddressCacheView::new(Duration::ZERO, hour, hour).unwrap()),
         Arc::new(DefaultOriginProvider::new(&config)),
         Arc::new(GlobalCacheView::new(Duration::ZERO, hour).unwrap()),

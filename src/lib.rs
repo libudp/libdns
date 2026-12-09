@@ -34,6 +34,8 @@ mod utils;
 pub use default_origin_manager_builder::DefaultOriginManagerBuilder;
 pub use entities::inet_socket_address::InetSocketAddress;
 pub use errors::unknown_host_error::UnknownHostError;
+pub use hooks::default_element_provider::DefaultElementProvider;
+pub use hooks::element_provider::ElementProvider;
 pub use hooks::origin_provider::{DefaultOriginProvider, OriginOrder, OriginProvider};
 pub use interactions::interaction_callback_response::InteractionCallbackResponse;
 pub use origin_manager::OriginManager;
