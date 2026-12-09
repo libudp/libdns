@@ -6,6 +6,9 @@ rust-version = "1.86"
 description = "A series of utilities for libudp to assist with DNS"
 license = "Apache-2.0"
 repository = "https://github.com/libudp/libdns"
+keywords = ["dns", "resolver", "network", "libudp"]
+categories = ["network-programming", "asynchronous"]
+exclude = [".github"]
 
 [dependencies]
 libev = "0.9.3"
