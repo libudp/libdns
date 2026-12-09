@@ -148,6 +148,40 @@ mod hosts {
     }
 
     #[test]
+    fn idn() {
+        let fixture = fixture();
+        let cache = cache();
+        cache.cache(
+            "xn--bcher-kva.example",
+            &[],
+            ip("192.0.2.9"),
+            Duration::from_secs(60),
+        );
+        let requester = requester(&fixture, Hosts::default(), &cache);
+
+        assert_eq!(
+            requester
+                .retrieve_by_name(Some("bücher.example"), &[])
+                .complete()
+                .unwrap(),
+            ip("192.0.2.9")
+        );
+    }
+
+    #[test]
+    fn bad_host() {
+        let fixture = fixture();
+        let requester = requester(&fixture, Hosts::default(), &cache());
+
+        let error = requester
+            .retrieve_by_name(Some("a..b"), &[])
+            .complete()
+            .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
     fn hosts_records() {
         let fixture =
             Fixture::configured(|session, _| session.lookup_policy = LookupPolicy::UNORDERED);

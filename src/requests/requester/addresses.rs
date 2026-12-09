@@ -20,6 +20,7 @@ use crate::entities::message::Question;
 use crate::entities::record::{RData, Record};
 use crate::entities::record_type::RecordType;
 use crate::requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
+use crate::utils::buffer::check;
 use crate::utils::lookups::lookup::{address_lookup, record_lookup};
 use libudp::utils::concurrent::CompletableFuture;
 use std::io;
@@ -145,7 +146,7 @@ impl Requester {
         if let Some(address) = parse_address(host) {
             return Ok(Known::Addresses(vec![address]));
         }
-        let hostname = host.to_owned();
+        let hostname = encode_idn(host)?;
         let local = self.local_addresses(&hostname);
         if !local.is_empty() {
             return Ok(Known::Addresses(local));
@@ -220,4 +221,26 @@ fn parse_address(host: &str) -> Option<IpAddr> {
         host = &host[1..host.len() - 1];
     }
     host.parse().ok()
+}
+
+fn encode_idn(input: &str) -> io::Result<String> {
+    let mut ascii = idna::domain_to_ascii(input).map_err(|error| {
+        check(format!(
+            "Provided host name {input:?} is not valid: {error:?}"
+        ))
+    })?;
+    let labels = ascii.strip_suffix('.').unwrap_or(&ascii);
+    let malformed = input != "."
+        && labels
+            .split('.')
+            .any(|label| label.is_empty() || label.len() > 63);
+    if malformed {
+        return Err(check(format!(
+            "Provided host name {input:?} is not valid: a label is empty or too long"
+        )));
+    }
+    if input.ends_with('.') && !ascii.ends_with('.') {
+        ascii.push('.');
+    }
+    Ok(ascii)
 }

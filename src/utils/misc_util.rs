@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+use crate::utils::buffer::check;
+use std::io;
+
 const MAX_NAME: usize = 253;
 const MAX_LABEL: usize = 63;
 
@@ -30,6 +33,23 @@ pub fn is_valid_hostname(name: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
+}
+
+/// Translates a host name from Unicode to ASCII Compatible Encoding (ACE).
+///
+/// # Errors
+///
+/// Returns an error if the result is not a valid host name.
+pub fn to_ascii_hostname(name: &str) -> io::Result<String> {
+    let ascii = idna::domain_to_ascii(name).map_err(|error| {
+        check(format!(
+            "Provided host name {name:?} is not valid: {error:?}"
+        ))
+    })?;
+    if !is_valid_hostname(&ascii) {
+        return Err(check(format!("Provided host name {name:?} is not valid")));
+    }
+    Ok(ascii)
 }
 
 #[cfg(test)]
@@ -62,6 +82,23 @@ mod tests {
         ];
         for (name, expected) in cases {
             assert_eq!(expected, is_valid_hostname(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn ascii_conversion() {
+        let cases = [
+            ("b\u{fc}cher.example", Some("xn--bcher-kva.example")),
+            ("Example.COM", Some("example.com")),
+            ("exa_mple.com", None),
+            ("", None),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(
+                expected,
+                to_ascii_hostname(name).ok().as_deref(),
+                "{name:?}"
+            );
         }
     }
 }
