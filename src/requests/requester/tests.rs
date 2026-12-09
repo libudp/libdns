@@ -15,9 +15,11 @@
  */
 
 use super::*;
+use crate::entities::class_code::ClassCode;
+use crate::entities::record_type::RecordType;
 use crate::errors::unknown_host_error::UnknownHostError;
 use crate::hooks::origin_provider::DefaultOriginProvider;
-use crate::interactions::request::tests::Fixture;
+use crate::interactions::request::tests::{Fixture, response};
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::config::lookup_config::LookupConfig;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
@@ -48,6 +50,18 @@ fn requester(fixture: &Fixture, cache: &Arc<AddressCacheView>) -> Arc<Requester>
 
 fn fixture() -> Fixture {
     Fixture::configured(|session, _| session.lookup_policy = LookupPolicy::IPV4_ONLY)
+}
+
+fn question(name: &str) -> Question {
+    Question {
+        name: name.to_owned(),
+        rrtype: RecordType::A,
+        rrclass: ClassCode::IN,
+    }
+}
+
+fn server() -> SocketAddr {
+    "192.0.2.1:53".parse().unwrap()
 }
 
 fn released(fixture: &Fixture) -> usize {
@@ -176,5 +190,22 @@ mod queries {
             .unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn send() {
+        let fixture = fixture();
+        let requester = requester(&fixture, &cache());
+
+        let result = requester.request(server(), question("example.com."), Vec::new());
+
+        let id = fixture.channel.written()[0].xid;
+        fixture
+            .client
+            .manager
+            .request(server(), id)
+            .unwrap()
+            .handle_response(response(id, "example.com."));
+        assert_eq!(result.get().unwrap().message().xid, id);
     }
 }

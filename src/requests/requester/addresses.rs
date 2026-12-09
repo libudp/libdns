@@ -35,9 +35,7 @@ impl Requester {
         inet_host: Option<&str>,
         additional_records: &[Record],
     ) -> LookupAction<IpAddr> {
-        let all = self
-            .retrieve_all_by_name(inet_host, additional_records)
-            .into_future();
+        let all = self.addresses(inet_host, additional_records);
         let first = CompletableFuture::new();
         let (addresses, result) = (all.clone(), first.clone());
         all.when_complete(move |_| match addresses.get() {

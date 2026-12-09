@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 pub(crate) type Chain = Arc<[Arc<dyn ConnectionListener>]>;
 
-#[cfg(test)]
 pub(crate) fn empty() -> Chain {
     Arc::from(Vec::new())
 }

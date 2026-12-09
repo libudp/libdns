@@ -133,6 +133,10 @@ fn retrieves_and_caches() -> io::Result<()> {
     let manager = builder(&server).build()?;
 
     assert_eq!(
+        manager.retrieve_all_by_name("example.com").complete()?,
+        [IpAddr::V4(EXAMPLE)]
+    );
+    assert_eq!(
         manager.retrieve_by_name("example.com").complete()?,
         IpAddr::V4(EXAMPLE)
     );
@@ -259,6 +263,29 @@ fn records() {
 }
 
 #[test]
+fn plain_query() -> io::Result<()> {
+    let server = Server::start(answer(&[("example.com.", EXAMPLE)]));
+    let manager = builder(&server).build()?;
+
+    let received = manager
+        .request_default(&question("example.com.", RecordType::A))
+        .complete()?;
+    let from_server = manager
+        .request(server.address, &question("example.com.", RecordType::A))
+        .complete()?;
+
+    assert_eq!(received.message().answers.len(), 1);
+    assert_eq!(from_server.message().answers.len(), 1);
+    assert_eq!(
+        received.remote_address().map(|address| address.port()),
+        Some(server.address.port())
+    );
+    assert_eq!(manager.origins()[0].socket_addr(), Some(server.address));
+    manager.shutdown_now();
+    Ok(())
+}
+
+#[test]
 fn safe_only() -> io::Result<()> {
     static TABLE: [(&str, Ipv4Addr); 2] = [
         ("public.example.", Ipv4Addr::new(8, 8, 8, 8)),
@@ -312,8 +339,11 @@ fn event_pool() {
 
     assert_eq!(manager.event_pool().shards_total(), 2);
     assert_eq!(
-        manager.retrieve_by_name("example.com").complete().unwrap(),
-        IpAddr::V4(EXAMPLE)
+        manager
+            .retrieve_all_by_name("example.com")
+            .complete()
+            .unwrap(),
+        [IpAddr::V4(EXAMPLE)]
     );
     manager.shutdown_now();
 

@@ -62,12 +62,19 @@ fn finish(manager: OriginManager) {
 fn recursive_resolvers() {
     for origin in [GOOGLE, CLOUDFLARE] {
         let manager = builder(origin).build().unwrap();
-        let address = manager.retrieve_by_name("example.com").complete().unwrap();
-        println!("{origin}: example.com = {address}");
-        assert!(address.is_ipv4());
+        let addresses = manager
+            .retrieve_all_by_name("example.com")
+            .complete()
+            .unwrap();
+        println!("{origin}: example.com = {addresses:?}");
+        assert!(!addresses.is_empty());
+        assert!(addresses.iter().all(|address| address.is_ipv4()));
         assert_eq!(
-            manager.retrieve_by_name("example.com").complete().unwrap(),
-            address
+            manager
+                .retrieve_all_by_name("example.com")
+                .complete()
+                .unwrap(),
+            addresses
         );
         finish(manager);
     }
@@ -75,7 +82,7 @@ fn recursive_resolvers() {
 
 #[test]
 #[ignore = "needs the internet"]
-fn prefers_ipv4() {
+fn finds_ipv4_and_ipv6_addresses() {
     let manager = builder(GOOGLE)
         .set_lookup_policy(
             LookupPolicy::of(LookupPolicy::IPV4 | LookupPolicy::IPV6 | LookupPolicy::IPV4_FIRST)
@@ -83,9 +90,14 @@ fn prefers_ipv4() {
         )
         .build()
         .unwrap();
-    let address = manager.retrieve_by_name("google.com").complete().unwrap();
-    println!("google.com = {address}");
-    assert!(address.is_ipv4(), "IPv4 comes first");
+    let addresses = manager
+        .retrieve_all_by_name("google.com")
+        .complete()
+        .unwrap();
+    println!("google.com = {addresses:?}");
+    assert!(addresses.iter().any(|address| address.is_ipv4()));
+    assert!(addresses.iter().any(|address| address.is_ipv6()));
+    assert!(addresses[0].is_ipv4(), "IPv4 comes first");
     finish(manager);
 }
 
@@ -94,13 +106,13 @@ fn prefers_ipv4() {
 fn nonexistent_host() {
     let manager = builder(GOOGLE).build().unwrap();
     let error = manager
-        .retrieve_by_name("this-host-does-not-exist-libdns.example.com")
+        .retrieve_all_by_name("this-host-does-not-exist-libdns.example.com")
         .complete()
         .unwrap_err();
     println!("{error}");
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     let again = manager
-        .retrieve_by_name("this-host-does-not-exist-libdns.example.com")
+        .retrieve_all_by_name("this-host-does-not-exist-libdns.example.com")
         .complete()
         .unwrap_err();
     assert_eq!(again.kind(), io::ErrorKind::NotFound);
@@ -111,11 +123,12 @@ fn nonexistent_host() {
 #[ignore = "needs the internet"]
 fn follows_cname() {
     let manager = builder(CLOUDFLARE).build().unwrap();
-    let address = manager
-        .retrieve_by_name("www.github.com")
+    let addresses = manager
+        .retrieve_all_by_name("www.github.com")
         .complete()
         .unwrap();
-    println!("www.github.com = {address}");
+    println!("www.github.com = {addresses:?}");
+    assert!(!addresses.is_empty());
     finish(manager);
 }
 
@@ -141,7 +154,11 @@ fn mail_servers() {
 fn system_resolvers() {
     let manager = DefaultOriginManagerBuilder::new().build().unwrap();
     println!("origins of the system: {:?}", manager.origins());
-    let address = manager.retrieve_by_name("example.com").complete().unwrap();
-    println!("example.com = {address}");
+    let addresses = manager
+        .retrieve_all_by_name("example.com")
+        .complete()
+        .unwrap();
+    println!("example.com = {addresses:?}");
+    assert!(!addresses.is_empty());
     finish(manager);
 }
