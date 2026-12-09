@@ -30,6 +30,7 @@ use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::cache::origin_cache_view::OriginCacheView;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
+use crate::utils::socket_policy::SocketPolicy;
 use libudp::utils::concurrent::CompletableFuture;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
 use std::io;
@@ -139,6 +140,11 @@ impl OriginManager {
     /// Used to determine whether or not the OPT record is added to the queries.
     pub fn is_extension_enabled(&self) -> bool {
         self.client.socket_config().extension_enabled
+    }
+
+    /// The [`SocketPolicy`] used by this [`OriginManager`] instance.
+    pub fn socket_policy(&self) -> SocketPolicy {
+        self.client.socket_config().socket_policy
     }
 
     /// The addresses that [`request_default`](Self::request_default) sends its queries to.

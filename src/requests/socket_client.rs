@@ -23,6 +23,7 @@ use crate::managers::connection_manager::ConnectionManager;
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
 use crate::utils::lock::lock;
+use crate::utils::socket_policy::SocketPolicy;
 use bytes::BytesMut;
 use libev::entities::channel::concrete::ThreadChannel as StreamChannel;
 use libev::entities::channel::middleman::BufferedChannel;
@@ -57,7 +58,9 @@ pub(crate) struct SocketClient {
     socket_config: SocketConfig,
     events: ScheduledThreadPoolExecutor,
     owns_events: bool,
-    udp_channel: Arc<UdpChannel>,
+    udp_channel: Option<Arc<UdpChannel>>,
+    local_address: Option<SocketAddr>,
+    me: Arc<OnceLock<Weak<SocketClient>>>,
     tcp: Option<Tcp>,
     pending_id: AtomicU64,
 }
@@ -81,7 +84,10 @@ impl SocketClient {
             None => ScheduledThreadPoolExecutor::new(1, 64)?,
         };
         let me = Arc::new(OnceLock::new());
-        let udp_channel = bind_udp(&me, &events, &socket_config, local_address)?;
+        let udp_channel = match socket_config.socket_policy {
+            SocketPolicy::All => Some(bind_udp(&me, &events, &socket_config, local_address)?),
+            SocketPolicy::None => None,
+        };
 
         let tcp = if tcp_enabled {
             let pending = Arc::new(Pending::default());
@@ -104,6 +110,8 @@ impl SocketClient {
             events,
             owns_events,
             udp_channel,
+            local_address,
+            me: Arc::clone(&me),
             tcp,
             pending_id: AtomicU64::new(0),
         });
@@ -113,11 +121,13 @@ impl SocketClient {
 
     #[cfg(test)]
     pub(crate) fn local_address(&self) -> SocketAddr {
-        self.udp_channel.manager.local_address()
+        self.udp_channel.as_ref().unwrap().manager.local_address()
     }
 
     pub(crate) fn shutdown(&self) {
-        self.udp_channel.manager.shutdown();
+        if let Some(udp_channel) = &self.udp_channel {
+            udp_channel.manager.shutdown();
+        }
         if let Some(tcp) = &self.tcp {
             tcp.manager.shutdown();
         }
@@ -147,7 +157,24 @@ impl Client for SocketClient {
     }
 
     fn channel(&self) -> io::Result<Arc<dyn Channel>> {
-        Ok(Arc::clone(&self.udp_channel) as Arc<dyn Channel>)
+        match &self.udp_channel {
+            Some(channel) => Ok(Arc::clone(channel) as Arc<dyn Channel>),
+            None => {
+                let channel = bind_udp(
+                    &self.me,
+                    &self.events,
+                    &self.socket_config,
+                    self.local_address,
+                )?;
+                Ok(channel as Arc<dyn Channel>)
+            }
+        }
+    }
+
+    fn release(&self, channel: &Arc<dyn Channel>) {
+        if self.udp_channel.is_none() {
+            channel.close();
+        }
     }
 
     fn execute(&self, task: Box<dyn FnOnce() + Send>) {
@@ -635,6 +662,25 @@ mod tests {
         result.get()
     }
 
+    fn client_with(policy: SocketPolicy) -> Arc<SocketClient> {
+        let session = SessionConfig {
+            default_timeout: Some(Duration::from_secs(5)),
+            ..SessionConfig::default()
+        };
+        let socket = SocketConfig {
+            socket_policy: policy,
+            ..SocketConfig::default()
+        };
+        SocketClient::new(session, socket, None, false, None).unwrap()
+    }
+
+    fn is_closed(channel: &Arc<dyn Channel>, server: SocketAddr) -> bool {
+        (0..100).any(|_| {
+            thread::sleep(Duration::from_millis(20));
+            channel.write(server, &Message::default()).is_err()
+        })
+    }
+
     mod sockets {
         use super::*;
 
@@ -669,12 +715,29 @@ mod tests {
         #[test]
         fn shared_socket() {
             let server = server(false, false, false);
-            let client = client(Some(Duration::from_secs(5)), false);
+            let client = client_with(SocketPolicy::All);
             let (first, second) = (client.channel().unwrap(), client.channel().unwrap());
 
             assert!(Arc::ptr_eq(&first, &second));
             client.release(&first);
             assert!(lookup_on(&client, second, server).is_ok());
+            client.shutdown();
+        }
+
+        #[test]
+        fn socket_per_lookup() {
+            let server = server(false, false, false);
+            let client = client_with(SocketPolicy::None);
+            let (first, second) = (client.channel().unwrap(), client.channel().unwrap());
+
+            assert!(!Arc::ptr_eq(&first, &second));
+            assert!(lookup_on(&client, first.clone(), server).is_ok());
+            assert!(lookup_on(&client, second.clone(), server).is_ok());
+
+            client.release(&first);
+            assert!(is_closed(&first, server));
+            assert!(lookup_on(&client, second.clone(), server).is_ok());
+            client.release(&second);
             client.shutdown();
         }
 
