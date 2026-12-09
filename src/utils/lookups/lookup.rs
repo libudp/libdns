@@ -278,12 +278,17 @@ impl Lookup {
             return Ok(records);
         }
         let message = format!("Could not resolve {name}!");
+        let mut cacheable = false;
         let error = match cause {
-            Some(cause) => UnknownHostError::with_cause(message, ContextError::shared(cause.error)),
+            Some(cause) => {
+                cacheable = cause.cacheable;
+                UnknownHostError::with_cause(message, ContextError::shared(cause.error))
+            }
             None => UnknownHostError::new(message),
         };
         let error = io::Error::new(io::ErrorKind::NotFound, error);
-        if self.is_caching() {
+        if cacheable && self.is_caching() {
+            // Only cache if the failure was not because of an IO error / timeout that was caused by the query itself.
             self.requester().address_cache().cache_failure(
                 name,
                 &self.context.additional_records,
@@ -500,7 +505,11 @@ impl Lookup {
                 UnknownHostError::new(format!("Missing record for name {}", question.name)),
             );
             work.on_failure(&error);
-            end.cause = Some(Failure::new(error));
+            end.cause = Some(if age.is_some() {
+                Failure::cacheable(error)
+            } else {
+                Failure::new(error)
+            });
             return Step::Skip;
         }
         // We also got a CNAME so we need to ensure we also query it.
@@ -520,7 +529,7 @@ impl Lookup {
         debug!("Unknown Domain: {}", question.name);
         work.on_failure(&unknown_domain());
         if age.is_some() {
-            end.cause = Some(Failure::new(unknown_domain()));
+            end.cause = Some(Failure::cacheable(unknown_domain()));
             Step::Cancel
         } else if !response.authoritative {
             // Try with the next server if is not authoritative for the domain.

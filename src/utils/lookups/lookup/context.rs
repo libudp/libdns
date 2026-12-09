@@ -32,12 +32,21 @@ use std::time::Duration;
 #[derive(Clone)]
 pub(super) struct Failure {
     pub(super) error: Arc<io::Error>,
+    pub(super) cacheable: bool,
 }
 
 impl Failure {
     pub(super) fn new(error: io::Error) -> Self {
         Self {
             error: Arc::new(error),
+            cacheable: false,
+        }
+    }
+
+    pub(super) fn cacheable(error: io::Error) -> Self {
+        Self {
+            cacheable: true,
+            ..Self::new(error)
         }
     }
 }
@@ -119,8 +128,10 @@ impl Combiner {
             let mut state = lock(&self.state);
             state.records.extend(end.records);
             state.failure_age = state.failure_age.min(end.failure_age);
-            if let Some(cause) = end.cause {
-                state.cause = Some(cause);
+            match (&state.cause, end.cause) {
+                (_, None) => {}
+                (Some(old), Some(new)) if old.cacheable && !new.cacheable => {}
+                (_, Some(new)) => state.cause = Some(new),
             }
             state.pending -= 1;
             state.pending == 0
