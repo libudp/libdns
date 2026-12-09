@@ -17,6 +17,7 @@
 use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::message::Question;
 use crate::entities::record::Record;
+use crate::hooks::element_provider::ElementProvider;
 use crate::hooks::origin_provider::OriginProvider;
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::Client;
@@ -98,6 +99,11 @@ impl OriginManager {
     /// [`ScheduledThreadPoolExecutor`] used to handle the sockets and the [`LookupAction`] callbacks.
     pub fn event_pool(&self) -> &ScheduledThreadPoolExecutor {
         self.client.events()
+    }
+
+    /// The [`ElementProvider`] used by this [`OriginManager`] instance.
+    pub fn element_provider(&self) -> &Arc<dyn ElementProvider> {
+        self.requester.element_provider()
     }
 
     /// The [`OriginProvider`] used by this [`OriginManager`] instance.

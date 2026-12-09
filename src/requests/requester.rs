@@ -16,6 +16,7 @@
 
 use crate::entities::message::Question;
 use crate::entities::record::Record;
+use crate::hooks::element_provider::ElementProvider;
 use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::OriginProvider;
 use crate::hooks::work::{Chain, empty};
@@ -29,6 +30,7 @@ use std::sync::Arc;
 
 pub(crate) struct Requester {
     client: Arc<dyn Client>,
+    element_provider: Arc<dyn ElementProvider>,
     address_cache: Arc<AddressCacheView>,
     origin_provider: Arc<dyn OriginProvider>,
     cname_cache: Arc<GlobalCacheView>,
@@ -40,6 +42,7 @@ mod addresses;
 impl Requester {
     pub(crate) fn new(
         client: Arc<dyn Client>,
+        element_provider: Arc<dyn ElementProvider>,
         address_cache: Arc<AddressCacheView>,
         origin_provider: Arc<dyn OriginProvider>,
         cname_cache: Arc<GlobalCacheView>,
@@ -47,6 +50,7 @@ impl Requester {
     ) -> Arc<Self> {
         Arc::new(Self {
             client,
+            element_provider,
             address_cache,
             origin_provider,
             cname_cache,
@@ -56,6 +60,10 @@ impl Requester {
 
     pub(crate) fn listener_proxy(&self) -> &Arc<dyn ListenerProxy> {
         &self.listener_proxy
+    }
+
+    pub(crate) fn element_provider(&self) -> &Arc<dyn ElementProvider> {
+        &self.element_provider
     }
 
     pub(crate) fn client(&self) -> &Arc<dyn Client> {

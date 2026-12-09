@@ -25,8 +25,24 @@ use crate::utils::config::lookup_config::LookupConfig;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use crate::utils::testing::ip;
 use libudp::requests::sockactions::SocketAction;
+use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::time::Duration;
+
+#[derive(Default)]
+struct Hosts(HashMap<String, Vec<IpAddr>>);
+
+impl ElementProvider for Hosts {
+    fn element_by_name(&self, name: &str, policy: LookupPolicy) -> Option<IpAddr> {
+        self.elements_by_name(name, policy).first().copied()
+    }
+
+    fn elements_by_name(&self, name: &str, policy: LookupPolicy) -> Vec<IpAddr> {
+        let addresses = self.0.get(name).cloned().unwrap_or_default();
+        policy.select(addresses)
+    }
+}
 
 fn cache() -> Arc<AddressCacheView> {
     let hour = Duration::from_secs(3600);
@@ -37,10 +53,11 @@ fn unknown() -> io::Error {
     io::Error::other(UnknownHostError::new("not found"))
 }
 
-fn requester(fixture: &Fixture, cache: &Arc<AddressCacheView>) -> Arc<Requester> {
+fn requester(fixture: &Fixture, hosts: Hosts, cache: &Arc<AddressCacheView>) -> Arc<Requester> {
     let hour = Duration::from_secs(3600);
     Requester::new(
         fixture.client.clone(),
+        Arc::new(hosts),
         cache.clone(),
         Arc::new(DefaultOriginProvider::new(&LookupConfig::default())),
         Arc::new(GlobalCacheView::new(Duration::ZERO, hour).unwrap()),
@@ -77,7 +94,7 @@ mod hosts {
     #[test]
     fn ip_literal() {
         let fixture = fixture();
-        let requester = requester(&fixture, &cache());
+        let requester = requester(&fixture, Hosts::default(), &cache());
         for (host, address) in [
             ("192.0.2.1", "192.0.2.1"),
             ("2001:db8::1", "2001:db8::1"),
@@ -96,7 +113,7 @@ mod hosts {
     #[test]
     fn empty_host() {
         let fixture = fixture();
-        let requester = requester(&fixture, &cache());
+        let requester = requester(&fixture, Hosts::default(), &cache());
         assert_eq!(
             requester.retrieve_by_name(None, &[]).complete().unwrap(),
             ip("127.0.0.1")
@@ -107,6 +124,65 @@ mod hosts {
                 .complete()
                 .unwrap(),
             ip("127.0.0.1")
+        );
+    }
+
+    #[test]
+    fn hosts_first() {
+        let fixture = fixture();
+        let cache = cache();
+        cache.cache("db.internal", &[], ip("192.0.2.9"), Duration::from_secs(60));
+        let hosts = Hosts(HashMap::from([(
+            "db.internal".to_owned(),
+            vec![ip("10.0.0.5"), ip("2001:db8::5")],
+        )]));
+        let requester = requester(&fixture, hosts, &cache);
+
+        assert_eq!(
+            requester
+                .retrieve_all_by_name(Some("db.internal"), &[])
+                .complete()
+                .unwrap(),
+            [ip("10.0.0.5")]
+        );
+    }
+
+    #[test]
+    fn hosts_records() {
+        let fixture =
+            Fixture::configured(|session, _| session.lookup_policy = LookupPolicy::UNORDERED);
+        let hosts = Hosts(HashMap::from([(
+            "db.internal".to_owned(),
+            vec![ip("10.0.0.5"), ip("2001:db8::5"), ip("10.0.0.6")],
+        )]));
+        let requester = requester(&fixture, hosts, &cache());
+
+        let a = requester
+            .retrieve_records(&question("db.internal"), &[])
+            .complete()
+            .unwrap();
+        let aaaa = requester
+            .retrieve_records(
+                &Question {
+                    rrtype: RecordType::AAAA,
+                    ..question("db.internal")
+                },
+                &[],
+            )
+            .complete()
+            .unwrap();
+
+        assert_eq!(
+            a.iter().filter_map(Record::address).collect::<Vec<_>>(),
+            [ip("10.0.0.5"), ip("10.0.0.6")]
+        );
+        assert_eq!(
+            aaaa.iter().filter_map(Record::address).collect::<Vec<_>>(),
+            [ip("2001:db8::5")]
+        );
+        assert!(
+            a.iter()
+                .all(|record| record.ttl == 86400 && record.name == "db.internal")
         );
     }
 }
@@ -122,7 +198,7 @@ mod cache {
         let ttl = Duration::from_secs(60);
         cache.cache("example.com", &[], ip("192.0.2.1"), ttl);
         cache.cache("example.com", &[], ip("2001:db8::1"), ttl);
-        let requester = requester(&fixture, &cache);
+        let requester = requester(&fixture, Hosts::default(), &cache);
 
         assert_eq!(
             requester
@@ -139,7 +215,7 @@ mod cache {
         let fixture = fixture();
         let cache = cache();
         cache.cache_failure("missing-service", &[], &unknown(), Duration::from_secs(60));
-        let requester = requester(&fixture, &cache);
+        let requester = requester(&fixture, Hosts::default(), &cache);
 
         let error = requester
             .retrieve_by_name(Some("missing-service"), &[])
@@ -154,7 +230,7 @@ mod cache {
         let fixture = fixture();
         let cache = cache();
         cache.cache("example.com", &[], ip("192.0.2.1"), Duration::from_secs(60));
-        let requester = requester(&fixture, &cache);
+        let requester = requester(&fixture, Hosts::default(), &cache);
         let additional_records = [Record::opt(1232, 0, 0, 0, Vec::new())];
 
         assert!(
@@ -171,7 +247,7 @@ mod queries {
     #[test]
     fn release_lookup() {
         let fixture = fixture();
-        let requester = requester(&fixture, &cache());
+        let requester = requester(&fixture, Hosts::default(), &cache());
 
         let action = requester.retrieve_all_by_name(Some("example.com"), &[]);
         assert!(action.complete().is_err());
@@ -182,7 +258,7 @@ mod queries {
     #[test]
     fn no_origin() {
         let fixture = fixture();
-        let requester = requester(&fixture, &cache());
+        let requester = requester(&fixture, Hosts::default(), &cache());
 
         let error = requester
             .retrieve_all_by_name(Some("example.com"), &[])
@@ -195,7 +271,7 @@ mod queries {
     #[test]
     fn send() {
         let fixture = fixture();
-        let requester = requester(&fixture, &cache());
+        let requester = requester(&fixture, Hosts::default(), &cache());
 
         let result = requester.request(server(), question("example.com."), Vec::new());
 

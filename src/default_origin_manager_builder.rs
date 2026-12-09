@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+use crate::hooks::default_element_provider::DefaultElementProvider;
+use crate::hooks::element_provider::ElementProvider;
 use crate::hooks::origin_provider::{DefaultOriginProvider, OriginOrder, OriginProvider};
 use crate::origin_manager::OriginManager;
 use crate::requests::requester::Requester;
@@ -53,6 +55,7 @@ impl Default for SessionSettings {
 
 #[derive(Default)]
 struct HookSettings {
+    element_provider: Option<Arc<dyn ElementProvider>>,
     origin_provider: Option<Arc<dyn OriginProvider>>,
     origin_order: Option<OriginOrder>,
 }
@@ -157,6 +160,14 @@ impl DefaultOriginManagerBuilder {
         self
     }
 
+    /// Sets the [`ElementProvider`] that should be used to resolve a host before any query is sent.
+    ///
+    /// Default: [`DefaultElementProvider::system`]
+    pub fn set_element_provider(mut self, provider: Arc<dyn ElementProvider>) -> Self {
+        self.hooks.element_provider = Some(provider);
+        self
+    }
+
     /// Sets the [`OriginProvider`] that should be used to decide which origins are asked.
     ///
     /// Default: [`DefaultOriginProvider`] with the origins of the [`LookupConfig`]
@@ -191,6 +202,11 @@ impl DefaultOriginManagerBuilder {
             .lookup_policy
             .unwrap_or_else(LookupPolicy::detect);
         let (address_cache, cname_cache) = Self::create_caches()?;
+        let element_provider = self
+            .hooks
+            .element_provider
+            .take()
+            .unwrap_or_else(|| Arc::new(DefaultElementProvider::system()));
         let origin_provider = self.create_origin_provider(&lookup);
         let session_config = self.create_session_config(policy);
 
@@ -198,6 +214,7 @@ impl DefaultOriginManagerBuilder {
             SocketClient::new(session_config, self.socket.clone(), self.event_pool.take())?;
         let requester = Requester::new(
             client.clone(),
+            element_provider,
             address_cache,
             origin_provider,
             cname_cache,

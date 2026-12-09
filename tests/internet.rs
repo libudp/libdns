@@ -16,7 +16,9 @@
 
 use libudp::requests::sockactions::SocketAction;
 use libudp_dns::dns::{ClassCode, Question, RData, RecordType};
-use libudp_dns::{DefaultOriginManagerBuilder, LookupConfig, LookupPolicy, OriginManager};
+use libudp_dns::{
+    DefaultElementProvider, DefaultOriginManagerBuilder, LookupConfig, LookupPolicy, OriginManager,
+};
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -41,6 +43,7 @@ fn builder(origin: &str) -> DefaultOriginManagerBuilder {
     };
     DefaultOriginManagerBuilder::new()
         .set_lookup_config(config)
+        .set_element_provider(std::sync::Arc::new(DefaultElementProvider::parse("")))
         .set_lookup_policy(LookupPolicy::of(LookupPolicy::IPV4).unwrap())
         .set_default_timeout(Duration::from_secs(3))
 }
