@@ -82,6 +82,11 @@ impl OriginManager {
         self.client.socket_config().max_buffer_size
     }
 
+    /// Used to determine whether or not the OPT record is added to the queries.
+    pub fn is_extension_enabled(&self) -> bool {
+        self.client.socket_config().extension_enabled
+    }
+
     /// The addresses that the lookups send their queries to, which are the origins of the [`OriginProvider`].
     pub fn origins(&self) -> Vec<InetSocketAddress> {
         self.requester.origin_provider().elements()

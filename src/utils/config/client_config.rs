@@ -45,12 +45,14 @@ impl Default for SessionConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SocketConfig {
     pub(crate) max_buffer_size: u16,
+    pub(crate) extension_enabled: bool,
 }
 
 impl Default for SocketConfig {
     fn default() -> Self {
         Self {
             max_buffer_size: 4096,
+            extension_enabled: true,
         }
     }
 }

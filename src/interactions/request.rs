@@ -16,6 +16,7 @@
 
 use crate::entities::message::{Message, Question};
 use crate::entities::record::Record;
+use crate::entities::record_type::RecordType;
 use crate::errors::context_error::ContextError;
 use crate::hooks::work::{Chain, Work, WorkTask};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
@@ -59,6 +60,7 @@ pub(crate) struct Request {
     additional_records: Vec<Record>,
     result: CompletableFuture<InteractionCallbackResponse>,
     listener: Chain,
+    payload_size: Option<u16>,
     id: OnceLock<u16>,
 }
 
@@ -72,6 +74,7 @@ impl Request {
         result: CompletableFuture<InteractionCallbackResponse>,
         listener: Chain,
     ) -> Arc<Self> {
+        let payload_size = Self::payload_size(client.as_ref(), &additional_records);
         Arc::new(Self {
             client,
             channel,
@@ -80,8 +83,26 @@ impl Request {
             additional_records,
             result,
             listener,
+            payload_size,
             id: OnceLock::new(),
         })
+    }
+
+    fn payload_size(client: &dyn Client, additional_records: &[Record]) -> Option<u16> {
+        let config = client.socket_config();
+        let size = if config.extension_enabled {
+            config.max_buffer_size
+        } else {
+            0
+        };
+        // Only add the extra OPT record if there is not already one. This is required as only one is allowed
+        // - https://datatracker.ietf.org/doc/html/rfc6891#section-6.1.1
+        //
+        // We may want to remove this in the future and let the user just specify the opt record in the query.
+        let has_opt = additional_records
+            .iter()
+            .any(|record| record.rrtype == RecordType::OPT);
+        (size > 0 && !has_opt).then_some(size)
     }
 
     pub(crate) fn is_done(&self) -> bool {
@@ -163,11 +184,15 @@ impl Request {
     }
 
     fn create_message(&self, id: u16) -> Message {
+        let mut additional = self.additional_records.clone();
+        if let Some(size) = self.payload_size {
+            additional.push(Record::opt(size, 0, 0, 0, Vec::new()));
+        }
         Message {
             xid: id,
             deep_lookup: self.client.session_config().deep_lookup_enabled,
             questions: vec![self.question.clone()],
-            additional: self.additional_records.clone(),
+            additional,
             ..Message::default()
         }
     }
@@ -238,7 +263,6 @@ impl Request {
 pub(crate) mod tests {
     use super::*;
     use crate::entities::class_code::ClassCode;
-    use crate::entities::record_type::RecordType;
     use crate::hooks::work::empty;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -412,7 +436,8 @@ pub(crate) mod tests {
             assert!(message.deep_lookup);
             assert!(!message.response);
             assert_eq!(message.questions, vec![question("example.com.")]);
-            assert!(message.additional.is_empty());
+            assert_eq!(message.additional.len(), 1);
+            assert_eq!(message.additional[0].rrclass, ClassCode::from_code(4096));
         }
 
         #[test]
@@ -429,7 +454,8 @@ pub(crate) mod tests {
                 .request("example.com.", vec![record.clone()])
                 .execute();
             let message = &fixture.channel.written()[0];
-            assert_eq!(message.additional, [record]);
+            assert_eq!(message.additional.len(), 2);
+            assert_eq!(message.additional[0], record);
         }
 
         #[test]
@@ -442,6 +468,10 @@ pub(crate) mod tests {
                 Fixture::configured(|session, _| session.deep_lookup_enabled = false);
             no_recursion.request("example.com.", Vec::new()).execute();
             assert!(!no_recursion.channel.written()[0].deep_lookup);
+
+            let no_extension = Fixture::configured(|_, socket| socket.extension_enabled = false);
+            no_extension.request("example.com.", Vec::new()).execute();
+            assert!(no_extension.channel.written()[0].additional.is_empty());
         }
 
         #[test]
