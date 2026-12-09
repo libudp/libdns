@@ -66,6 +66,7 @@ impl Default for SessionSettings {
 struct CacheSettings {
     address: Option<Arc<AddressCacheView>>,
     cname: Option<Arc<GlobalCacheView>>,
+    origin: Option<Arc<OriginCacheView>>,
     required_range: Option<(Duration, Duration)>,
     error_expiry: Option<Duration>,
 }
@@ -129,6 +130,12 @@ impl DefaultOriginManagerBuilder {
     /// Sets the [`GlobalCacheView`] for the aliases, see [`set_address_cache`](Self::set_address_cache).
     pub fn set_cname_cache(mut self, cache: Arc<GlobalCacheView>) -> Self {
         self.caches.cname = Some(cache);
+        self
+    }
+
+    /// Same as above, for the origins.
+    pub fn set_origin_cache(mut self, cache: Arc<OriginCacheView>) -> Self {
+        self.caches.origin = Some(cache);
         self
     }
 
@@ -325,6 +332,7 @@ impl DefaultOriginManagerBuilder {
         };
         note(self.caches.address.is_some(), "address_cache");
         note(self.caches.cname.is_some(), "cname_cache");
+        note(self.caches.origin.is_some(), "origin_cache");
         let address_cache = match self.caches.address.take() {
             Some(cache) => cache,
             None => Arc::new(AddressCacheView::new(min, max, failure)?),
@@ -333,11 +341,14 @@ impl DefaultOriginManagerBuilder {
             Some(cache) => cache,
             None => Arc::new(GlobalCacheView::new(min, max)?),
         };
-        let origin_cache = Arc::new(
-            OriginCacheView::new(min, max)?
-                // Comparator that ensures we will try first to use the nameservers that use our preferred address type.
-                .set_comparator(move |a, b| policy.rank_origin(a).cmp(&policy.rank_origin(b))),
-        );
+        let origin_cache = match self.caches.origin.take() {
+            Some(cache) => cache,
+            None => Arc::new(
+                OriginCacheView::new(min, max)?
+                    // Comparator that ensures we will try first to use the nameservers that use our preferred address type.
+                    .set_comparator(move |a, b| policy.rank_origin(a).cmp(&policy.rank_origin(b))),
+            ),
+        };
         Ok((address_cache, cname_cache, origin_cache))
     }
 
