@@ -378,6 +378,18 @@ impl Lookup {
         let chain: Chain = self.requester().listener_proxy().provide(question).into();
         let mut work = WorkTask::new(Arc::clone(&chain));
         work.write(question);
+        if let Some(records) = work.take_reply() {
+            let message = Message {
+                response: true,
+                authoritative: true,
+                questions: vec![question.clone()],
+                answers: records,
+                ..Message::default()
+            };
+            let local = SocketAddr::from(([0, 0, 0, 0], 0));
+            let response = InteractionCallbackResponse::new(message, local, Some(server));
+            return Some((work, Ok(response)));
+        }
         let response = DelayedCompletableFuture::new();
         let id = self.context.add(&response);
         self.requester().request_on(

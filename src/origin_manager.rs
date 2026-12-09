@@ -18,6 +18,7 @@ use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::message::Question;
 use crate::entities::record::Record;
 use crate::hooks::element_provider::ElementProvider;
+use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::OriginProvider;
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::Client;
@@ -125,6 +126,11 @@ impl OriginManager {
     /// The [`OriginProvider`] used by this [`OriginManager`] instance.
     pub fn origin_provider(&self) -> &Arc<dyn OriginProvider> {
         self.requester.origin_provider()
+    }
+
+    /// The [`ListenerProxy`] used by this [`OriginManager`] instance.
+    pub fn listener_proxy(&self) -> &Arc<dyn ListenerProxy> {
+        self.requester.listener_proxy()
     }
 
     /// Attempts to retrieve an address based on the provided host name.

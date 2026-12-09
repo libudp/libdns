@@ -27,6 +27,8 @@ use std::net::{IpAddr, SocketAddr};
 /// call the same method on it, otherwise the listeners after this one will not be called.
 pub trait ConnectionListener: Send + Sync {
     /// Called before a query is sent. The question can be modified here.
+    ///
+    /// Use [`Work::on_reply`] to respond without sending the query.
     fn write(&self, work: &mut dyn Work, question: &mut Question) {
         work.write(question);
     }

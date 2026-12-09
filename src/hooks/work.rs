@@ -16,6 +16,7 @@
 
 use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::message::{Message, Question};
+use crate::entities::record::Record;
 use crate::entities::response_code::ResponseCode;
 use crate::hooks::connection_listener::ConnectionListener;
 use std::io;
@@ -61,16 +62,28 @@ pub trait Work {
 
     /// Calls [`ConnectionListener::on_success`] of the next listener.
     fn on_success(&mut self);
+
+    /// Responds to the query with the provided records, the query is not sent.
+    fn on_reply(&mut self, records: Vec<Record>);
 }
 
 pub(crate) struct WorkTask {
     chain: Chain,
     index: usize,
+    answer: Option<Vec<Record>>,
 }
 
 impl WorkTask {
     pub(crate) fn new(chain: Chain) -> Self {
-        Self { chain, index: 0 }
+        Self {
+            chain,
+            index: 0,
+            answer: None,
+        }
+    }
+
+    pub(crate) fn take_reply(&mut self) -> Option<Vec<Record>> {
+        self.answer.take()
     }
 
     fn next(&mut self) -> Option<Arc<dyn ConnectionListener>> {
@@ -151,5 +164,9 @@ impl Work for WorkTask {
             listener.on_success(self);
             self.index -= 1;
         }
+    }
+
+    fn on_reply(&mut self, records: Vec<Record>) {
+        self.answer = Some(records);
     }
 }
