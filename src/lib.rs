@@ -16,10 +16,31 @@
 
 //! This open source library is a series of utilities for libudp to assist with DNS
 //!
-//! The [`dns`] module encodes and decodes the messages of the DNS protocol.
+//! You can use [`DefaultOriginManagerBuilder`] to create an [`OriginManager`] instance.
+//! Each [`OriginManager`] instance resolves the names of hosts into addresses and retrieves the records of a
+//! [question](dns::Question).
 
+mod default_origin_manager_builder;
 mod entities;
+mod errors;
+mod handle;
+mod hooks;
+mod interactions;
+mod managers;
+mod origin_manager;
+mod requests;
 mod utils;
+
+pub use default_origin_manager_builder::DefaultOriginManagerBuilder;
+pub use entities::inet_socket_address::InetSocketAddress;
+pub use errors::unknown_host_error::UnknownHostError;
+pub use hooks::origin_provider::{DefaultOriginProvider, OriginOrder, OriginProvider};
+pub use interactions::interaction_callback_response::InteractionCallbackResponse;
+pub use origin_manager::OriginManager;
+pub use requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
+pub use utils::cache::address_cache_view::{AddressCacheView, CacheNode};
+pub use utils::config::lookup_config::LookupConfig;
+pub use utils::lookups::lookup_policy::LookupPolicy;
 
 /// The entities of a DNS message, and utilities for names and addresses.
 pub mod dns {

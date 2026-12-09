@@ -1,0 +1,160 @@
+/*
+ * Copyright 2026 Ada Morgan, John Regan and the libdns contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use crate::entities::inet_socket_address::InetSocketAddress;
+use crate::entities::message::Question;
+use crate::entities::record::Record;
+use crate::hooks::origin_provider::OriginProvider;
+use crate::interactions::request::Client;
+use crate::requests::lookup_action::LookupAction;
+use crate::requests::requester::Requester;
+use crate::requests::socket_client::SocketClient;
+use crate::utils::address::is_unsafe;
+use crate::utils::cache::address_cache_view::AddressCacheView;
+use crate::utils::lookups::lookup_policy::LookupPolicy;
+use libudp::utils::concurrent::CompletableFuture;
+use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The core of libdns. All parts of the API can be accessed starting from this struct.
+///
+/// Use [`DefaultOriginManagerBuilder`] to create an instance.
+///
+/// [`DefaultOriginManagerBuilder`]: crate::DefaultOriginManagerBuilder
+pub struct OriginManager {
+    client: Arc<SocketClient>,
+    requester: Arc<Requester>,
+}
+
+impl OriginManager {
+    pub(crate) fn new(client: Arc<SocketClient>, requester: Arc<Requester>) -> Self {
+        Self { client, requester }
+    }
+
+    /// [`AddressCacheView`] of all cached addresses.
+    pub fn address_cache(&self) -> &AddressCacheView {
+        self.requester.address_cache()
+    }
+
+    /// The default timeout to apply to every query.
+    ///
+    /// If the timeout has been disabled, this will return `None`.
+    pub fn default_timeout(&self) -> Option<Duration> {
+        self.client.session_config().timeout()
+    }
+
+    /// The [`LookupPolicy`] used by this [`OriginManager`] instance.
+    pub fn lookup_policy(&self) -> LookupPolicy {
+        self.client.session_config().lookup_policy
+    }
+
+    /// Used to determine whether or not recursion is desired for the queries (RD).
+    pub fn is_deep_lookup_enabled(&self) -> bool {
+        self.client.session_config().deep_lookup_enabled
+    }
+
+    /// This value is the maximum amount of queries that a single lookup may send.
+    ///
+    /// Can be set using [`DefaultOriginManagerBuilder::set_max_query_count`].
+    ///
+    /// [`DefaultOriginManagerBuilder::set_max_query_count`]: crate::DefaultOriginManagerBuilder::set_max_query_count
+    pub fn max_query_count(&self) -> Option<usize> {
+        self.client.session_config().max_query_count
+    }
+
+    /// Size of the read buffer in bytes.
+    pub fn max_buffer_size(&self) -> u16 {
+        self.client.socket_config().max_buffer_size
+    }
+
+    /// The addresses that the lookups send their queries to, which are the origins of the [`OriginProvider`].
+    pub fn origins(&self) -> Vec<InetSocketAddress> {
+        self.requester.origin_provider().elements()
+    }
+
+    /// [`ScheduledThreadPoolExecutor`] used to handle the sockets and the [`LookupAction`] callbacks.
+    pub fn event_pool(&self) -> &ScheduledThreadPoolExecutor {
+        self.client.events()
+    }
+
+    /// The [`OriginProvider`] used by this [`OriginManager`] instance.
+    pub fn origin_provider(&self) -> &Arc<dyn OriginProvider> {
+        self.requester.origin_provider()
+    }
+
+    /// Attempts to retrieve an address based on the provided host name.
+    ///
+    /// If the address is cached, this will directly return it in a completed [`LookupAction`] without making a
+    /// request.
+    pub fn retrieve_by_name(&self, inet_host: &str) -> LookupAction<IpAddr> {
+        self.retrieve_by_name_with(inet_host, &[])
+    }
+
+    /// Attempts to retrieve an address based on the provided host name, with the additional records added to every
+    /// query.
+    ///
+    /// This will always make a request, the cache is not used.
+    pub fn retrieve_by_name_with(
+        &self,
+        inet_host: &str,
+        additional_records: &[Record],
+    ) -> LookupAction<IpAddr> {
+        self.requester
+            .retrieve_by_name(Some(inet_host), additional_records)
+    }
+
+    /// Attempts to retrieve an address based on the provided host name, `None` if the lookup failed or the address
+    /// is [unsafe].
+    ///
+    /// [unsafe]: crate::dns::is_unsafe
+    pub fn retrieve_safe_by_name(&self, inet_host: &str) -> LookupAction<Option<IpAddr>> {
+        let address = self.retrieve_by_name(inet_host).into_future();
+        let safe = CompletableFuture::new();
+        let (result, source) = (safe.clone(), address.clone());
+        address.when_complete(move |_| {
+            result.complete(source.get().ok().filter(|&address| !is_unsafe(address)));
+        });
+        LookupAction::new(safe)
+    }
+
+    /// Attempts to retrieve the records based on the provided question.
+    pub fn retrieve_records(&self, question: &Question) -> LookupAction<Vec<Record>> {
+        self.retrieve_records_with(question, &[])
+    }
+
+    /// Attempts to retrieve the records based on the provided question, with the additional records added to every
+    /// query.
+    pub fn retrieve_records_with(
+        &self,
+        question: &Question,
+        additional_records: &[Record],
+    ) -> LookupAction<Vec<Record>> {
+        self.requester
+            .retrieve_records(question, additional_records)
+    }
+
+    /// Shuts down this [`OriginManager`] instance instantly, closing all its connections.
+    ///
+    /// After this command is issued the [`OriginManager`] instance can not be used anymore. This will also clear
+    /// its caches.
+    pub fn shutdown_now(&self) {
+        self.client.shutdown();
+        self.requester.address_cache().clear();
+        self.requester.cname_cache().clear();
+    }
+}
