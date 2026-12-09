@@ -28,8 +28,9 @@ settings for the sockets, the caches, the lookups and the hooks it wants to use:
 * `set_default_timeout`, `set_request_timeout_retry` and `set_max_query_count` - Choose how long a query may take,
   whether a timed out query is asked again over TCP, and how many queries a single lookup may send
 * `set_attempts` - Choose how many times the name servers are asked before a query fails
-* `set_lookup_policy` and `set_socket_policy` - Choose which IP versions are looked up and preferred, and whether the
-  lookups share a socket or bind their own
+* `set_lookup_policy`, `set_socket_policy` and `set_socket_count` - Choose which IP versions are looked up and
+  preferred, whether the lookups share sockets or bind their own, and how many sockets they share
+* `set_tcp_idle_timeout` - Choose how long an unused TCP connection is kept open to be used again
 * `set_address_cache`, `set_cname_cache` and `set_origin_cache` - Choose the caches of the results, or
   `set_required_range`, `set_error_cache_expiry` and `set_failure_cache_expiry` to choose how long the default ones
   keep the results, the negative answers and the other failures

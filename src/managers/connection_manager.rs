@@ -17,32 +17,58 @@
 use crate::interactions::request::Request;
 use crate::utils::lock::lock;
 use bytes::Bytes;
-use rand::seq::SliceRandom;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 
 pub(crate) const CLIENT_COOKIE_LENGTH: usize = 8;
 
+/// The number of responses without a cookie after which a server is taken to no longer send cookies.
+const MAX_COOKIE_MISSES: u8 = 3;
+
+const CAPACITY: usize = 1 << 16;
+
+/// A server as seen from a local address, the client cookies differ per local address, RFC 7873, section 4.1.
+pub(crate) type Origin = (IpAddr, SocketAddr);
+
+/// What is known about a server.
+#[derive(Default)]
+struct OriginInfo {
+    /// The client cookie, followed by the server cookie once the server sent one.
+    cookie: Option<Bytes>,
+    /// Whether the server failed a query with the OPT record, RFC 6891, section 7.
+    extension_refused: bool,
+    /// The number of responses without a cookie since the last one with a cookie.
+    cookie_misses: u8,
+}
+
 pub(crate) struct ConnectionManager {
     connections: Mutex<HashMap<SocketAddr, Arc<Mutex<Connection>>>>,
-    cookies: Mutex<HashMap<SocketAddr, Bytes>>,
+    origins: Mutex<HashMap<Origin, OriginInfo>>,
 }
 
 impl ConnectionManager {
     pub(crate) fn new() -> Self {
         Self {
             connections: Mutex::new(HashMap::new()),
-            cookies: Mutex::new(HashMap::new()),
+            origins: Mutex::new(HashMap::new()),
         }
     }
 
     pub(crate) fn enqueue(&self, request: Arc<Request>, address: SocketAddr) -> Option<u16> {
         let connection = self.connection(address);
         let mut connection = lock(&connection);
-        // None means that we couldn't reserve an id to use. In this case return early and not store the
-        // request in the map.
-        let id = connection.provider.poll()?;
+        // None means that every id is in use. In this case return early and not store the request in the map.
+        if connection.requests.len() >= CAPACITY {
+            return None;
+        }
+        // Every id is equally likely, RFC 5452, section 9.2.
+        let id = loop {
+            let id = rand::random::<u16>();
+            if !connection.requests.contains_key(&id) {
+                break id;
+            }
+        };
         connection.requests.insert(id, request);
         Some(id)
     }
@@ -72,15 +98,33 @@ impl ConnectionManager {
             return false;
         }
         connection.requests.remove(&id);
-        connection.provider.offer(id);
         true
     }
 
-    pub(crate) fn cookie(&self, address: SocketAddr) -> Bytes {
-        let mut cookies = lock(&self.cookies);
-        cookies
-            .entry(canonical(address))
-            .or_insert_with(|| {
+    /// The server as seen from the local address the system sends to it from.
+    pub(crate) fn origin(&self, address: SocketAddr) -> Origin {
+        let address = canonical(address);
+        let unspecified = match address {
+            SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        };
+        // Connecting a datagram socket sends nothing, it only picks the route.
+        let local = UdpSocket::bind((unspecified, 0))
+            .and_then(|socket| {
+                socket.connect(address)?;
+                socket.local_addr()
+            })
+            .map_or(unspecified, |local| local.ip());
+        (local, address)
+    }
+
+    pub(crate) fn cookie(&self, origin: &Origin) -> Bytes {
+        let mut origins = lock(&self.origins);
+        origins
+            .entry(*origin)
+            .or_default()
+            .cookie
+            .get_or_insert_with(|| {
                 let mut cookie = [0; CLIENT_COOKIE_LENGTH];
                 rand::fill(&mut cookie);
                 Bytes::copy_from_slice(&cookie)
@@ -88,8 +132,40 @@ impl ConnectionManager {
             .clone()
     }
 
-    pub(crate) fn set_cookie(&self, address: SocketAddr, cookie: Bytes) {
-        lock(&self.cookies).insert(canonical(address), cookie);
+    pub(crate) fn set_cookie(&self, origin: &Origin, cookie: Bytes) {
+        let mut origins = lock(&self.origins);
+        let info = origins.entry(*origin).or_default();
+        info.cookie = Some(cookie);
+        info.cookie_misses = 0;
+    }
+
+    /// Notes a response without a cookie from a server that sent one before. Returns whether the server is taken
+    /// to no longer send cookies, then its cookie is forgotten and the response may be used, RFC 7873, section 5.3.
+    pub(crate) fn miss_cookie(&self, origin: &Origin) -> bool {
+        let mut origins = lock(&self.origins);
+        let info = origins.entry(*origin).or_default();
+        info.cookie_misses += 1;
+        if info.cookie_misses < MAX_COOKIE_MISSES {
+            return false;
+        }
+        info.cookie_misses = 0;
+        if let Some(cookie) = &mut info.cookie {
+            cookie.truncate(CLIENT_COOKIE_LENGTH);
+        }
+        true
+    }
+
+    pub(crate) fn is_extension_refused(&self, origin: &Origin) -> bool {
+        lock(&self.origins)
+            .get(origin)
+            .is_some_and(|info| info.extension_refused)
+    }
+
+    pub(crate) fn refuse_extension(&self, origin: &Origin) {
+        lock(&self.origins)
+            .entry(*origin)
+            .or_default()
+            .extension_refused = true;
     }
 
     fn connection(&self, address: SocketAddr) -> Arc<Mutex<Connection>> {
@@ -113,14 +189,12 @@ impl ConnectionManager {
 }
 
 struct Connection {
-    provider: PacketProvider,
     requests: HashMap<u16, Arc<Request>>,
 }
 
 impl Connection {
     fn new() -> Self {
         Self {
-            provider: PacketProvider::new(),
             requests: HashMap::new(),
         }
     }
@@ -159,88 +233,6 @@ fn mirror_address(address: SocketAddr) -> Option<SocketAddr> {
                 )
             })
         }
-    }
-}
-
-const CAPACITY: usize = 1 << 16;
-const BUCKETS: usize = 4;
-const BUCKET_SIZE: usize = CAPACITY / BUCKETS;
-const THRESHOLD: usize = 500;
-
-pub(crate) struct PacketProvider {
-    ranges: [Option<Range>; BUCKETS],
-}
-
-impl PacketProvider {
-    pub(crate) fn new() -> Self {
-        let mut ranges = [None, None, None, None];
-        ranges[0] = Some(Range::new(BUCKET_SIZE, 0));
-        Self { ranges }
-    }
-
-    pub(crate) fn poll(&mut self) -> Option<u16> {
-        let mut free = None;
-        for (index, range) in self.ranges.iter_mut().enumerate() {
-            match range {
-                Some(range) => {
-                    if let Some(id) = range.poll() {
-                        return Some(id);
-                    }
-                }
-                None if free.is_none() || rand::random_bool(0.5) => free = Some(index),
-                None => {}
-            }
-        }
-
-        let index = free?;
-        self.ranges[index]
-            .insert(Range::new(BUCKET_SIZE, index * BUCKET_SIZE))
-            .poll()
-    }
-
-    pub(crate) fn offer(&mut self, id: u16) {
-        let index = usize::from(id) / BUCKET_SIZE;
-        let mut has_remaining = false;
-        for (other, range) in self.ranges.iter().enumerate() {
-            if other != index && range.as_ref().is_some_and(|range| range.count > THRESHOLD) {
-                has_remaining = true;
-            }
-        }
-        let Some(range) = self.ranges[index].as_mut() else {
-            return;
-        };
-        range.offer(id);
-        if range.count == range.elements.len() && has_remaining {
-            self.ranges[index] = None;
-        }
-    }
-}
-
-struct Range {
-    elements: Vec<u16>,
-    count: usize,
-}
-
-impl Range {
-    fn new(size: usize, offset: usize) -> Self {
-        let mut elements: Vec<u16> = (offset..offset + size).map(|id| id as u16).collect();
-        elements.shuffle(&mut rand::rng());
-        Self {
-            elements,
-            count: size,
-        }
-    }
-
-    fn poll(&mut self) -> Option<u16> {
-        self.count = self.count.checked_sub(1)?;
-        Some(self.elements[self.count])
-    }
-
-    fn offer(&mut self, id: u16) {
-        let position = rand::random_range(0..=self.count);
-        self.elements[self.count] = self.elements[position];
-        self.elements[position] = id;
-        self.count += 1;
     }
 }
 
@@ -301,6 +293,9 @@ mod tests {
             let descending: Vec<u16> = ascending.iter().rev().copied().collect();
             assert_ne!(ids, ascending);
             assert_ne!(ids, descending);
+            // All 16 bits are used, not a part of the range.
+            assert!(ids.iter().any(|&id| id >= 1 << 14));
+            assert!(ids.iter().any(|&id| id < 1 << 14));
         }
 
         #[test]
@@ -454,77 +449,43 @@ mod tests {
         #[test]
         fn cookies() {
             let manager = Manager::new();
-            let cookie = manager.cookie(server());
+            let origin = manager.origin(server());
+            let cookie = manager.cookie(&origin);
             assert_eq!(cookie.len(), 8);
-            assert_eq!(manager.cookie(server()), cookie);
-            assert_eq!(manager.cookie(address("::ffff:192.0.2.1", 53)), cookie);
-            assert_ne!(manager.cookie(other()), cookie);
+            assert_eq!(manager.cookie(&origin), cookie);
+            assert_eq!(manager.origin(address("::ffff:192.0.2.1", 53)), origin);
+            assert_ne!(manager.cookie(&manager.origin(other())), cookie);
+            // Another local address has another client cookie.
+            let elsewhere = ("192.0.2.200".parse().unwrap(), origin.1);
+            assert_ne!(manager.cookie(&elsewhere), cookie);
 
             let received = [&cookie[..], &[9; 16]].concat();
-            manager.set_cookie(server(), received.clone().into());
-            assert_eq!(manager.cookie(server()), received);
-            assert_ne!(manager.cookie(other()), received);
-        }
-    }
-
-    mod provider {
-        use super::*;
-
-        #[test]
-        fn every_id() {
-            let mut provider = PacketProvider::new();
-            let ids: Vec<u16> = (0..CAPACITY).map(|_| provider.poll().unwrap()).collect();
-            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), CAPACITY);
-            assert_eq!(provider.poll(), None);
+            manager.set_cookie(&origin, received.clone().into());
+            assert_eq!(manager.cookie(&origin), received);
+            assert_ne!(manager.cookie(&manager.origin(other())), received);
         }
 
         #[test]
-        fn id_order() {
-            let mut provider = PacketProvider::new();
-            let ids: Vec<u16> = (0..100).map(|_| provider.poll().unwrap()).collect();
-            let mut ascending = ids.clone();
-            ascending.sort_unstable();
-            let descending: Vec<u16> = ascending.iter().rev().copied().collect();
-            assert_ne!(ids, ascending);
-            assert_ne!(ids, descending);
+        fn cookie_misses() {
+            let manager = Manager::new();
+            let origin = manager.origin(server());
+            let ours = manager.cookie(&origin);
+            manager.set_cookie(&origin, [&ours[..], &[9; 16]].concat().into());
+
+            assert!(!manager.miss_cookie(&origin));
+            assert!(!manager.miss_cookie(&origin));
+            assert!(manager.miss_cookie(&origin));
+            assert_eq!(manager.cookie(&origin), ours);
         }
 
         #[test]
-        fn id_again() {
-            let mut provider = PacketProvider::new();
-            let ids: Vec<u16> = (0..CAPACITY).map(|_| provider.poll().unwrap()).collect();
-            provider.offer(ids[1234]);
-            assert_eq!(provider.poll(), Some(ids[1234]));
-            assert_eq!(provider.poll(), None);
-        }
-
-        #[test]
-        fn reshuffle() {
-            let mut provider = PacketProvider::new();
-            let first: Vec<u16> = (0..CAPACITY).map(|_| provider.poll().unwrap()).collect();
-            for &id in &first {
-                provider.offer(id);
-            }
-            let second: Vec<u16> = (0..CAPACITY).map(|_| provider.poll().unwrap()).collect();
-            assert_eq!(
-                first.iter().collect::<HashSet<_>>(),
-                second.iter().collect::<HashSet<_>>()
-            );
-            assert_ne!(first, second);
-        }
-
-        #[test]
-        fn bucket_drop() {
-            let mut provider = PacketProvider::new();
-            let ids: Vec<u16> = (0..BUCKET_SIZE + 1000)
-                .map(|_| provider.poll().unwrap())
-                .collect();
-            assert_eq!(provider.ranges.iter().flatten().count(), 2);
-
-            for &id in ids.iter().filter(|&&id| usize::from(id) < BUCKET_SIZE) {
-                provider.offer(id);
-            }
-            assert_eq!(provider.ranges.iter().flatten().count(), 1);
+        fn extension() {
+            let manager = Manager::new();
+            let origin = manager.origin(server());
+            assert!(!manager.is_extension_refused(&origin));
+            manager.refuse_extension(&origin);
+            assert!(manager.is_extension_refused(&origin));
+            assert!(!manager.is_extension_refused(&manager.origin(other())));
         }
     }
 }

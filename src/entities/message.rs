@@ -197,7 +197,7 @@ impl Message {
         result
     }
 
-    fn opt(&self) -> Option<&Record> {
+    pub(crate) fn opt(&self) -> Option<&Record> {
         self.additional
             .iter()
             .find(|record| record.rrtype == RecordType::OPT)

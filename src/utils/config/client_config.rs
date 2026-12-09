@@ -21,6 +21,18 @@ use std::time::Duration;
 /// The time for which a failed lookup that is not a negative answer is cached, RFC 9520, section 3.2.
 pub(crate) const DEFAULT_FAILURE_EXPIRY: Duration = Duration::from_secs(5);
 
+/// The UDP payload size that avoids fragmentation on most paths, as recommended by the DNS flag day 2020.
+pub(crate) const DEFAULT_BUFFER_SIZE: u16 = 1232;
+
+/// The smallest UDP payload size a client may announce, RFC 6891, section 6.2.5.
+pub(crate) const MIN_BUFFER_SIZE: u16 = 512;
+
+/// The number of shared sockets, each with its own random port, RFC 5452, section 9.2.
+pub(crate) const DEFAULT_SOCKET_COUNT: usize = 4;
+
+/// The time an unused TCP connection is kept open to be reused, RFC 7766, section 6.2.1.
+pub(crate) const DEFAULT_TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionConfig {
     pub(crate) default_timeout: Option<Duration>,
@@ -65,6 +77,8 @@ pub(crate) struct SocketConfig {
     pub(crate) extension_enabled: bool,
     pub(crate) casing_checks_enabled: bool,
     pub(crate) socket_policy: SocketPolicy,
+    pub(crate) socket_count: usize,
+    pub(crate) tcp_idle_timeout: Duration,
 }
 
 impl Default for SocketConfig {
@@ -72,9 +86,11 @@ impl Default for SocketConfig {
         Self {
             socket_policy: SocketPolicy::All,
             retry_on_timeout: false,
-            max_buffer_size: 4096,
+            max_buffer_size: DEFAULT_BUFFER_SIZE,
             extension_enabled: true,
             casing_checks_enabled: false,
+            socket_count: DEFAULT_SOCKET_COUNT,
+            tcp_idle_timeout: DEFAULT_TCP_IDLE_TIMEOUT,
         }
     }
 }

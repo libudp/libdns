@@ -43,7 +43,7 @@ use log::{debug, warn};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -61,11 +61,12 @@ pub(crate) struct SocketClient {
     socket_config: SocketConfig,
     events: ScheduledThreadPoolExecutor,
     owns_events: bool,
-    udp_channel: Option<Arc<UdpChannel>>,
+    udp_channels: Vec<Arc<UdpChannel>>,
     local_address: Option<SocketAddr>,
     me: Arc<OnceLock<Weak<SocketClient>>>,
     tcp: Option<Tcp>,
     pending_id: AtomicU64,
+    idle: Arc<Mutex<HashMap<SocketAddr, Arc<dyn Channel>>>>,
 }
 
 struct Tcp {
@@ -87,10 +88,15 @@ impl SocketClient {
             None => ScheduledThreadPoolExecutor::new(1, 64)?,
         };
         let me = Arc::new(OnceLock::new());
-        let udp_channel = match socket_config.socket_policy {
-            SocketPolicy::All => Some(bind_udp(&me, &events, &socket_config, local_address)?),
-            SocketPolicy::None => None,
+        // A fixed local port can only be bound once.
+        let count = match socket_config.socket_policy {
+            SocketPolicy::All if local_address.is_some_and(|address| address.port() != 0) => 1,
+            SocketPolicy::All => socket_config.socket_count,
+            SocketPolicy::None => 0,
         };
+        let udp_channels = (0..count)
+            .map(|_| bind_udp(&me, &events, &socket_config, local_address))
+            .collect::<io::Result<Vec<_>>>()?;
 
         let tcp = if tcp_enabled {
             let pending = Arc::new(Pending::default());
@@ -112,11 +118,12 @@ impl SocketClient {
             socket_config,
             events,
             owns_events,
-            udp_channel,
+            udp_channels,
             local_address,
             me: Arc::clone(&me),
             tcp,
             pending_id: AtomicU64::new(0),
+            idle: Arc::new(Mutex::new(HashMap::new())),
         });
         me.set(Arc::downgrade(&socket_client)).ok();
         Ok(socket_client)
@@ -124,12 +131,15 @@ impl SocketClient {
 
     #[cfg(test)]
     pub(crate) fn local_address(&self) -> SocketAddr {
-        self.udp_channel.as_ref().unwrap().manager.local_address()
+        self.udp_channels[0].manager.local_address()
     }
 
     pub(crate) fn shutdown(&self) {
-        if let Some(udp_channel) = &self.udp_channel {
+        for udp_channel in &self.udp_channels {
             udp_channel.manager.shutdown();
+        }
+        for (_, channel) in lock(&self.idle).drain() {
+            channel.close();
         }
         if let Some(tcp) = &self.tcp {
             tcp.manager.shutdown();
@@ -160,24 +170,52 @@ impl Client for SocketClient {
     }
 
     fn channel(&self) -> io::Result<Arc<dyn Channel>> {
-        match &self.udp_channel {
-            Some(channel) => Ok(Arc::clone(channel) as Arc<dyn Channel>),
-            None => {
-                let channel = bind_udp(
-                    &self.me,
-                    &self.events,
-                    &self.socket_config,
-                    self.local_address,
-                )?;
-                Ok(channel as Arc<dyn Channel>)
-            }
+        if self.udp_channels.is_empty() {
+            let channel = bind_udp(
+                &self.me,
+                &self.events,
+                &self.socket_config,
+                self.local_address,
+            )?;
+            return Ok(channel as Arc<dyn Channel>);
         }
+        let index = rand::random_range(0..self.udp_channels.len());
+        Ok(Arc::clone(&self.udp_channels[index]) as Arc<dyn Channel>)
     }
 
     fn release(&self, channel: &Arc<dyn Channel>) {
-        if self.udp_channel.is_none() {
+        if self.udp_channels.is_empty() {
             channel.close();
         }
+    }
+
+    fn release_connection(&self, channel: Arc<dyn Channel>) {
+        let timeout = self.socket_config.tcp_idle_timeout;
+        let Some(address) = channel.connected_to().filter(|_| !timeout.is_zero()) else {
+            channel.close();
+            return;
+        };
+        // One unused connection is kept per server, RFC 7766, section 6.2.1.
+        if let Some(old) = lock(&self.idle).insert(address, Arc::clone(&channel)) {
+            if !Arc::ptr_eq(&old, &channel) {
+                old.close();
+            }
+        }
+        let idle = Arc::clone(&self.idle);
+        schedule(
+            self.events.provide(),
+            timeout,
+            Box::new(move || {
+                let mut idle = lock(&idle);
+                if idle
+                    .get(&address)
+                    .is_some_and(|current| Arc::ptr_eq(current, &channel))
+                {
+                    idle.remove(&address);
+                    channel.close();
+                }
+            }),
+        );
     }
 
     fn execute(&self, task: Box<dyn FnOnce() + Send>) {
@@ -195,6 +233,13 @@ impl Client for SocketClient {
             });
             return;
         };
+        let reused = lock(&self.idle)
+            .remove(&address)
+            .filter(|channel| channel.connected_to().is_some());
+        if let Some(channel) = reused {
+            run(&self.events, move || on_connected(Ok(channel)));
+            return;
+        }
         let id = self.pending_id.fetch_add(1, Ordering::Relaxed);
         tcp.pending.add(address, id, on_connected);
         let connected = match tcp.manager.connect(address) {
@@ -361,6 +406,10 @@ impl Channel for UdpChannel {
         self.channel.close().ok();
         self.manager.shutdown();
     }
+
+    fn is_local(&self, address: SocketAddr) -> bool {
+        address == self.manager.local_address()
+    }
 }
 
 #[derive(Clone)]
@@ -415,6 +464,8 @@ struct TcpChannel {
     channel: StreamChannel<BytesMut, BytesMut>,
     events: ScheduledThreadPoolExecutor,
     attached: Arc<Mutex<Option<Arc<Request>>>>,
+    remote: Option<SocketAddr>,
+    open: Arc<AtomicBool>,
 }
 
 impl Channel for TcpChannel {
@@ -439,7 +490,12 @@ impl Channel for TcpChannel {
     }
 
     fn close(&self) {
+        self.open.store(false, Ordering::SeqCst);
         self.channel.close().ok();
+    }
+
+    fn connected_to(&self) -> Option<SocketAddr> {
+        self.remote.filter(|_| self.open.load(Ordering::SeqCst))
     }
 }
 
@@ -455,6 +511,7 @@ struct TcpAdapter {
     attached: Arc<Mutex<Option<Arc<Request>>>>,
     framing: PacketBufferHandler,
     remote: Option<SocketAddr>,
+    open: Arc<AtomicBool>,
 }
 
 impl TcpAdapter {
@@ -465,6 +522,7 @@ impl TcpAdapter {
             attached: Arc::new(Mutex::new(None)),
             framing: PacketBufferHandler::default(),
             remote: None,
+            open: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -484,6 +542,8 @@ impl ListenerAdapter<BytesMut, BytesMut> for TcpAdapter {
                     channel: channel.thread_channel().clone(),
                     events: self.events.clone(),
                     attached: Arc::clone(&self.attached),
+                    remote: self.remote,
+                    open: Arc::clone(&self.open),
                 });
                 run(&self.events, move || {
                     on_connected(Ok(tcp as Arc<dyn Channel>))
@@ -503,6 +563,10 @@ impl ListenerAdapter<BytesMut, BytesMut> for TcpAdapter {
             return Ok(());
         };
         for result in self.framing.read(&message) {
+            if result.is_err() {
+                // The stream is broken, the connection is not used again.
+                self.open.store(false, Ordering::SeqCst);
+            }
             let (request, remote) = (Arc::clone(&request), self.remote);
             run(&self.events, move || match result {
                 Ok(content) => request.handle_fallback_response(InteractionCallbackResponse::new(
@@ -520,6 +584,7 @@ impl ListenerAdapter<BytesMut, BytesMut> for TcpAdapter {
         &mut self,
         channel: &mut BufferedChannel<BytesMut, BytesMut>,
     ) -> io::Result<()> {
+        self.open.store(false, Ordering::SeqCst);
         if let Some(request) = lock(&self.attached).clone() {
             run(&self.events, move || {
                 request.on_fallback_failure(io::Error::new(
@@ -550,6 +615,7 @@ mod tests {
     use crate::entities::record_type::RecordType;
     use crate::hooks::work::empty;
     use libudp::utils::concurrent::CompletableFuture;
+    use std::collections::HashSet;
     use std::io::{Read, Write};
     use std::net::{TcpListener, UdpSocket};
     use std::thread;
@@ -612,18 +678,32 @@ mod tests {
         if let Some(listener) = listener {
             thread::spawn(move || {
                 while let Ok((mut stream, _)) = listener.accept() {
-                    let mut length = [0; 2];
-                    stream.read_exact(&mut length).unwrap();
-                    let mut query = vec![0; usize::from(u16::from_be_bytes(length))];
-                    stream.read_exact(&mut query).unwrap();
-                    let mut reply = BytesMut::new();
-                    PacketBufferHandler::write(&answer(&read_query(&query), false), &mut reply)
-                        .unwrap();
-                    stream.write_all(&reply).unwrap();
+                    lock(&ACCEPTS).push(address);
+                    // Every query of the connection is answered until the client closes it.
+                    thread::spawn(move || {
+                        let mut length = [0; 2];
+                        while stream.read_exact(&mut length).is_ok() {
+                            let mut query = vec![0; usize::from(u16::from_be_bytes(length))];
+                            stream.read_exact(&mut query).unwrap();
+                            let mut reply = BytesMut::new();
+                            let answer = answer(&read_query(&query), false);
+                            PacketBufferHandler::write(&answer, &mut reply).unwrap();
+                            stream.write_all(&reply).unwrap();
+                        }
+                    });
                 }
             });
         }
         address
+    }
+
+    static ACCEPTS: Mutex<Vec<SocketAddr>> = Mutex::new(Vec::new());
+
+    fn accepts(server: SocketAddr) -> usize {
+        lock(&ACCEPTS)
+            .iter()
+            .filter(|&&accepted| accepted == server)
+            .count()
     }
 
     fn client(timeout: Option<Duration>, tcp: bool) -> Arc<SocketClient> {
@@ -631,7 +711,11 @@ mod tests {
             default_timeout: timeout,
             ..SessionConfig::default()
         };
-        SocketClient::new(session, SocketConfig::default(), None, tcp, None).unwrap()
+        let socket = SocketConfig {
+            socket_count: 1,
+            ..SocketConfig::default()
+        };
+        SocketClient::new(session, socket, None, tcp, None).unwrap()
     }
 
     fn lookup(
@@ -672,6 +756,7 @@ mod tests {
         };
         let socket = SocketConfig {
             socket_policy: policy,
+            socket_count: 1,
             ..SocketConfig::default()
         };
         SocketClient::new(session, socket, None, false, None).unwrap()
@@ -812,6 +897,54 @@ mod tests {
 
             assert!(!response.message().truncated);
             assert_eq!(response.message().answers.len(), 1);
+            client.shutdown();
+        }
+
+        #[test]
+        fn reused_connection() {
+            let server = server(true, false, true);
+            let client = client(Some(Duration::from_secs(5)), true);
+
+            for _ in 0..3 {
+                let response = lookup(&client, server).unwrap();
+                assert_eq!(response.message().answers.len(), 1);
+            }
+            assert_eq!(accepts(server), 1);
+            client.shutdown();
+        }
+
+        #[test]
+        fn random_ports() {
+            let session = SessionConfig {
+                default_timeout: Some(Duration::from_secs(5)),
+                ..SessionConfig::default()
+            };
+            let client =
+                SocketClient::new(session, SocketConfig::default(), None, false, None).unwrap();
+            let ports: HashSet<u16> = client
+                .udp_channels
+                .iter()
+                .map(|channel| channel.manager.local_address().port())
+                .collect();
+            assert_eq!(ports.len(), 4);
+
+            let server = server(false, false, false);
+            for _ in 0..8 {
+                assert!(lookup(&client, server).is_ok());
+            }
+            client.shutdown();
+        }
+
+        #[test]
+        fn response_on_other_socket() {
+            let server = server(false, false, false);
+            let client = client(Some(Duration::from_millis(300)), false);
+            let channel = client.channel().unwrap();
+            let other = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 1);
+
+            assert!(channel.is_local(client.local_address()));
+            assert!(!channel.is_local(other));
+            assert!(lookup_on(&client, channel, server).is_ok());
             client.shutdown();
         }
     }

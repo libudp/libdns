@@ -21,7 +21,7 @@ use crate::entities::response_code::ResponseCode;
 use crate::errors::context_error::ContextError;
 use crate::hooks::work::{Chain, Work, WorkTask};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
-use crate::managers::connection_manager::{CLIENT_COOKIE_LENGTH, ConnectionManager};
+use crate::managers::connection_manager::{CLIENT_COOKIE_LENGTH, ConnectionManager, Origin};
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
 use bytes::Bytes;
@@ -60,6 +60,20 @@ pub(crate) trait Channel: Send + Sync {
     fn attach(&self, request: Arc<Request>);
 
     fn close(&self);
+
+    /// Whether the provided local address is the one of this channel, channels without one accept any.
+    fn is_local(&self, _address: SocketAddr) -> bool {
+        true
+    }
+
+    /// The server of a connection that is still open.
+    fn connected_to(&self) -> Option<SocketAddr> {
+        None
+    }
+}
+
+fn is_root(name: &str) -> bool {
+    name.is_empty() || name == "."
 }
 
 pub(crate) trait Client: Send + Sync {
@@ -72,6 +86,11 @@ pub(crate) trait Client: Send + Sync {
     fn channel(&self) -> io::Result<Arc<dyn Channel>>;
 
     fn release(&self, _channel: &Arc<dyn Channel>) {}
+
+    /// Releases a TCP channel whose query is done, it may be kept open to be used again.
+    fn release_connection(&self, channel: Arc<dyn Channel>) {
+        channel.close();
+    }
 
     fn execute(&self, task: Box<dyn FnOnce() + Send>);
 
@@ -92,6 +111,7 @@ pub(crate) struct Request {
     additional_records: Vec<Record>,
     result: CompletableFuture<InteractionCallbackResponse>,
     listener: Chain,
+    origin: Origin,
     payload_size: Option<u16>,
     cookie: Option<Bytes>,
     is_retry: bool,
@@ -131,9 +151,11 @@ impl Request {
         listener: Chain,
         is_retry: bool,
     ) -> Arc<Self> {
+        let origin = client.manager().origin(address);
         let payload_size =
-            Self::payload_size(client.as_ref(), channel.as_ref(), &additional_records);
-        let cookie = payload_size.map(|_| client.manager().cookie(address));
+            Self::payload_size(client.as_ref(), channel.as_ref(), &additional_records)
+                .filter(|_| !client.manager().is_extension_refused(&origin));
+        let cookie = payload_size.map(|_| client.manager().cookie(&origin));
         Arc::new(Self {
             client,
             channel,
@@ -142,6 +164,7 @@ impl Request {
             additional_records,
             result,
             listener,
+            origin,
             payload_size,
             cookie,
             is_retry,
@@ -185,35 +208,59 @@ impl Request {
         response: InteractionCallbackResponse,
         received_over: Transport,
     ) {
+        // A response that does not answer this query must not even start a TCP connection.
+        if !self.is_expected(&response, received_over) {
+            return;
+        }
         // Check if the response was truncated and a fallback to TCP is possible.
         let truncated = received_over == Transport::Udp && response.message().truncated;
         if truncated && self.can_reconnect() {
             let this = Arc::clone(self);
-            self.reconnect(Box::new(move |_| {
-                this.handle_response(response, Transport::Tcp)
-            }));
+            self.reconnect(Box::new(move |_| this.complete(response, Transport::Udp)));
             return;
         }
-        if !self.is_expected(&response) {
-            return;
-        }
+        self.complete(response, received_over);
+    }
+
+    fn complete(self: &Arc<Self>, response: InteractionCallbackResponse, received_over: Transport) {
+        let message = response.message();
         if self.cookie.is_some() {
-            if let Some(received) = response.message().cookie_data() {
+            if let Some(received) = message.cookie_data() {
                 self.client
                     .manager()
-                    .set_cookie(self.address, received.clone());
+                    .set_cookie(&self.origin, received.clone());
             }
         }
-        let refused = self.cookie.is_some() && response.message().rcode == ResponseCode::BADCOOKIE;
-        if refused {
-            self.on_cookie_refused();
+        // A server that does not understand the OPT record is asked without it, RFC 6891, section 7.
+        let unsupported = received_over == Transport::Udp
+            && matches!(message.rcode, ResponseCode::FORMERR | ResponseCode::NOTIMP)
+            && message.opt().is_none();
+        if self.payload_size.is_some() && unsupported {
+            debug!(
+                "{} does not support EDNS, asking again without it",
+                self.address
+            );
+            self.client.manager().refuse_extension(&self.origin);
+            self.retry();
+        } else if self.cookie.is_some() && message.rcode == ResponseCode::BADCOOKIE {
+            self.on_cookie_refused(received_over);
         } else {
             self.result.complete(response);
         }
     }
 
-    fn is_expected(&self, response: &InteractionCallbackResponse) -> bool {
-        let questions = &response.message().questions;
+    fn is_expected(
+        &self,
+        response: &InteractionCallbackResponse,
+        received_over: Transport,
+    ) -> bool {
+        let message = response.message();
+        let questions = &message.questions;
+        let options = message
+            .additional
+            .iter()
+            .filter(|record| record.rrtype == RecordType::OPT)
+            .collect::<Vec<_>>();
         if questions.len() != 1 {
             warn!("Received response with invalid number of questions: {response:?}");
         } else if !self.is_question(&questions[0]) {
@@ -221,11 +268,22 @@ impl Request {
                 "Received response for a question that is not currently expected. Expected: {:?}, Found: {response:?}",
                 self.question
             );
-        } else if !self.is_cookie_valid(response.message().cookie()) {
+        } else if options.len() > 1 || options.iter().any(|opt| !is_root(&opt.name)) {
+            // Only one OPT record of the root is allowed, RFC 6891, section 6.1.1.
+            warn!(
+                "Ignoring response from {} with a malformed OPT record",
+                self.address
+            );
+        } else if !self.is_cookie_valid(message.cookie(), received_over) {
             warn!(
                 "Ignoring response from {} with a wrong cookie",
                 self.address
             );
+        } else if received_over == Transport::Udp
+            && !self.channel.is_local(response.local_address())
+        {
+            // The response has to arrive on the socket the query was sent from, RFC 5452, section 9.1.
+            warn!("Ignoring response from {} on another socket", self.address);
         } else {
             return true;
         }
@@ -241,39 +299,58 @@ impl Request {
                 || expected.name == question.name)
     }
 
-    fn is_cookie_valid(&self, received: Option<&[u8]>) -> bool {
+    fn is_cookie_valid(&self, received: Option<&[u8]>, received_over: Transport) -> bool {
         let cookie = match &self.cookie {
             Some(cookie) => cookie,
             None => return true,
         };
-        if received.is_none() {
-            return cookie.len() == CLIENT_COOKIE_LENGTH;
-        }
-        let received = received.unwrap();
+        let Some(received) = received else {
+            // A connection can not be spoofed like a datagram, so the cookie is not needed over TCP. A server
+            // that stops sending cookies is trusted again after a few responses, RFC 7873, section 5.3.
+            return received_over == Transport::Tcp
+                || cookie.len() == CLIENT_COOKIE_LENGTH
+                || self.client.manager().miss_cookie(&self.origin);
+        };
         // The length of a client cookie plus the length of a server cookie, RFC 7873, section 4.
         (16..=40).contains(&received.len())
             && received[..CLIENT_COOKIE_LENGTH] == cookie[..CLIENT_COOKIE_LENGTH]
     }
 
-    fn on_cookie_refused(self: &Arc<Self>) {
-        if self.is_retry {
-            self.result.complete_exceptionally(io::Error::new(
+    fn on_cookie_refused(self: &Arc<Self>, received_over: Transport) {
+        if !self.is_retry {
+            self.retry();
+            return;
+        }
+        let error = || {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Received BADCOOKIE response after retrying with the new cookie",
-            ));
-        } else {
-            Self::create(
-                Arc::clone(&self.client),
-                Arc::clone(&self.channel),
-                self.address,
-                self.question.clone(),
-                self.additional_records.clone(),
-                self.result.clone(),
-                Arc::clone(&self.listener),
-                true,
             )
-            .execute();
+        };
+        // The query is asked over TCP after the second BADCOOKIE response, RFC 7873, section 5.3.
+        if received_over == Transport::Udp && self.can_reconnect() {
+            let this = Arc::clone(self);
+            self.reconnect(Box::new(move |_| {
+                this.result.complete_exceptionally(error());
+            }));
+        } else {
+            self.result.complete_exceptionally(error());
         }
+    }
+
+    /// Asks the query again with the current cookie and extension of the server.
+    fn retry(&self) {
+        Self::create(
+            Arc::clone(&self.client),
+            Arc::clone(&self.channel),
+            self.address,
+            self.question.clone(),
+            self.additional_records.clone(),
+            self.result.clone(),
+            Arc::clone(&self.listener),
+            true,
+        )
+        .execute();
     }
 
     pub(crate) fn execute(self: &Arc<Self>) {
@@ -440,11 +517,17 @@ impl Request {
         let tcp_response = tcp_result.clone();
         tcp_result.when_complete(move |_| {
             match tcp_response.get() {
-                Ok(response) => this.handle_response(response, Transport::Tcp),
+                Ok(response) => {
+                    this.handle_response(response, Transport::Tcp);
+                    // Only a connection without a pending response is used again.
+                    this.client.release_connection(tcp_channel);
+                }
                 // TCP fallback failed, just use the truncated response or error.
-                Err(error) => fallback(error),
+                Err(error) => {
+                    fallback(error);
+                    tcp_channel.close();
+                }
             }
-            tcp_channel.close();
         });
         tcp_request.execute();
     }
@@ -698,7 +781,8 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn cookie(&self) -> Vec<u8> {
-            self.client.manager.cookie(server()).to_vec()
+            let manager = &self.client.manager;
+            manager.cookie(&manager.origin(server())).to_vec()
         }
     }
 
@@ -745,7 +829,7 @@ pub(crate) mod tests {
             assert!(!message.response);
             assert_eq!(message.questions, vec![question("example.com.")]);
             assert_eq!(message.additional.len(), 1);
-            assert_eq!(message.additional[0].rrclass, ClassCode::from_code(4096));
+            assert_eq!(message.additional[0].rrclass, ClassCode::from_code(1232));
             assert_eq!(message.cookie(), Some(&fixture.cookie()[..]));
         }
 
@@ -922,10 +1006,8 @@ pub(crate) mod tests {
             first.handle_response(response(first_id, "example.com.", None), Transport::Udp);
             assert!(first.is_done());
 
-            fixture
-                .client
-                .manager
-                .set_cookie(server(), with_cookie(&fixture).into());
+            let manager = &fixture.client.manager;
+            manager.set_cookie(&manager.origin(server()), with_cookie(&fixture).into());
             let second = Request::new(
                 fixture.client.clone(),
                 fixture.channel.clone(),
@@ -1004,6 +1086,79 @@ pub(crate) mod tests {
             assert!(fixture.client.manager.request(server(), id).is_none());
             assert!(fixture.client.manager.request(server(), retry_id).is_none());
         }
+
+        #[test]
+        fn server_stops_sending_cookies() {
+            let fixture = Fixture::new();
+            let manager = &fixture.client.manager;
+            manager.set_cookie(&manager.origin(server()), with_cookie(&fixture).into());
+            let (request, id) = fixture.execute();
+
+            for _ in 0..2 {
+                request.handle_response(response(id, "example.com.", None), Transport::Udp);
+                assert!(!request.is_done());
+            }
+            request.handle_response(response(id, "example.com.", None), Transport::Udp);
+            assert!(request.is_done());
+            assert_eq!(fixture.cookie().len(), CLIENT_COOKIE_LENGTH);
+        }
+
+        #[test]
+        fn extension_refused() {
+            let fixture = Fixture::new();
+            let (request, id) = fixture.execute();
+            let mut refusal = response(id, "example.com.", None).into_message();
+            refusal.rcode = ResponseCode::FORMERR;
+
+            request.handle_response(
+                InteractionCallbackResponse::new(refusal, server(), None),
+                Transport::Udp,
+            );
+
+            assert!(!fixture.result.is_done());
+            let written = fixture.channel.written();
+            assert_eq!(written.len(), 2);
+            assert!(written[1].additional.is_empty(), "asked without OPT");
+            let manager = &fixture.client.manager;
+            assert!(manager.is_extension_refused(&manager.origin(server())));
+            assert!(
+                fixture
+                    .request("example.com.", Vec::new())
+                    .payload_size
+                    .is_none()
+            );
+
+            let retry = manager.request(server(), written[1].xid).unwrap();
+            retry.handle_response(
+                response(written[1].xid, "example.com.", None),
+                Transport::Udp,
+            );
+            assert!(fixture.result.get().is_ok());
+        }
+
+        #[test]
+        fn malformed_opt() {
+            let fixture = Fixture::new();
+            let (request, id) = fixture.execute();
+            let mut twice =
+                response(id, "example.com.", Some(with_cookie(&fixture))).into_message();
+            twice.additional.push(twice.additional[0].clone());
+            request.handle_response(
+                InteractionCallbackResponse::new(twice, server(), None),
+                Transport::Udp,
+            );
+            assert!(!request.is_done());
+
+            let mut named = response(id, "example.com.", None).into_message();
+            let mut opt = Record::opt(0, 0, 0, 0, vec![]);
+            opt.name = "example.com.".to_owned();
+            named.additional.push(opt);
+            request.handle_response(
+                InteractionCallbackResponse::new(named, server(), None),
+                Transport::Udp,
+            );
+            assert!(!request.is_done());
+        }
     }
 
     mod timeouts {
@@ -1052,6 +1207,74 @@ pub(crate) mod tests {
 
     mod tcp {
         use super::*;
+
+        #[test]
+        fn spoofed_truncation() {
+            let fixture = Fixture::with_tcp(|_, _| {});
+            let (request, id) = fixture.execute();
+            let mut spoofed = truncated(id).into_message();
+            spoofed.questions = vec![question("other.example.")];
+
+            request.handle_response(
+                InteractionCallbackResponse::new(spoofed, server(), Some(server())),
+                Transport::Udp,
+            );
+
+            assert!(fixture.client.connects.lock().unwrap().is_empty());
+            assert!(!request.is_done());
+        }
+
+        #[test]
+        fn fallback_after_server_cookie() {
+            let fixture = Fixture::with_tcp(|_, _| {});
+            let manager = &fixture.client.manager;
+            manager.set_cookie(&manager.origin(server()), with_cookie(&fixture).into());
+            let (request, id) = fixture.execute();
+            let mut cut = truncated(id).into_message();
+            cut.additional = vec![Record::opt(
+                0,
+                0,
+                0,
+                0,
+                vec![Extension::cookie(with_cookie(&fixture))],
+            )];
+            request.handle_response(
+                InteractionCallbackResponse::new(cut, server(), Some(server())),
+                Transport::Udp,
+            );
+            let tcp = FakeChannel::new(Transport::Tcp);
+            fixture.client.connected(Ok(tcp.clone()));
+
+            // The TCP response carries no cookie, which is fine over a connection.
+            let sent = tcp.written();
+            tcp.request()
+                .handle_fallback_response(response(sent[0].xid, "example.com.", None));
+            assert!(!fixture.result.get().unwrap().message().truncated);
+        }
+
+        #[test]
+        fn cookie_refused_twice() {
+            let fixture = Fixture::with_tcp(|_, _| {});
+            let (request, id) = fixture.execute();
+            let refusal = |id| {
+                let mut refusal =
+                    response(id, "example.com.", Some(with_cookie(&fixture))).into_message();
+                refusal.rcode = ResponseCode::BADCOOKIE;
+                InteractionCallbackResponse::new(refusal, server(), None)
+            };
+            request.handle_response(refusal(id), Transport::Udp);
+            let retry_id = fixture.channel.written()[1].xid;
+            let retry = fixture.client.manager.request(server(), retry_id).unwrap();
+            retry.handle_response(refusal(retry_id), Transport::Udp);
+
+            assert_eq!(fixture.client.connects.lock().unwrap().len(), 1);
+            let tcp = FakeChannel::new(Transport::Tcp);
+            fixture.client.connected(Ok(tcp.clone()));
+            let sent = tcp.written();
+            tcp.request()
+                .handle_fallback_response(response(sent[0].xid, "example.com.", None));
+            assert!(fixture.result.get().is_ok());
+        }
 
         #[test]
         fn tcp_fallback() {
