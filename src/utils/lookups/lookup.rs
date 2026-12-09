@@ -93,7 +93,7 @@ fn queue<R: Send + 'static>(
     run_async(requester.client(), async move {
         match lookup.search().await {
             Ok(records) => promise.complete(convert(&lookup, records)),
-            Err(error) => promise.complete_exceptionally(error),
+            Err(error) => promise.fail(error),
         };
     });
 }

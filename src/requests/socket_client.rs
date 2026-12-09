@@ -441,7 +441,7 @@ impl DatagramListenerAdapter<Datagram, Datagram> for UdpAdapter {
         };
         let local_address = channel.socket_manager().local_address();
         run(&self.events, move || {
-            let remote_address = message.socket_address();
+            let remote_address = message.address();
             SocketHandler::new(client).handle_datagram(
                 message.data(),
                 local_address,
@@ -789,7 +789,7 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(client.events().shards_total(), 2);
+            assert_eq!(client.events().shard_count(), 2);
             assert!(lookup(&client, server).is_ok());
 
             client.shutdown();

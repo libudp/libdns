@@ -331,10 +331,10 @@ impl Request {
         if received_over == Transport::Udp && self.can_reconnect() {
             let this = Arc::clone(self);
             self.reconnect(Box::new(move |_| {
-                this.result.complete_exceptionally(error());
+                this.result.fail(error());
             }));
         } else {
-            self.result.complete_exceptionally(error());
+            self.result.fail(error());
         }
     }
 
@@ -451,13 +451,12 @@ impl Request {
         if self.client.socket_config().retry_on_timeout && self.can_reconnect() {
             let this = Arc::clone(self);
             self.reconnect(Box::new(move |error| {
-                this.result
-                    .complete_exceptionally(this.timeout_error(Some(error)));
+                this.result.fail(this.timeout_error(Some(error)));
             }));
             return;
         }
         // No retry via TCP.
-        self.result.complete_exceptionally(self.timeout_error(None));
+        self.result.fail(self.timeout_error(None));
     }
 
     fn timeout_error(&self, suppressed: Option<io::Error>) -> io::Error {
@@ -537,7 +536,7 @@ impl Request {
             return false;
         }
         self.result
-            .complete_exceptionally(io::Error::other(ContextError::new(message, error)))
+            .fail(io::Error::other(ContextError::new(message, error)))
     }
 
     pub(crate) fn handle_fallback_response(

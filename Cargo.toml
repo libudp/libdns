@@ -11,8 +11,8 @@ categories = ["network-programming", "asynchronous"]
 exclude = [".github"]
 
 [dependencies]
-libev = "0.9.3"
-libudp = "0.6.2"
+libev = "0.10.0"
+libudp = "0.7.0"
 bytes = "1.12.1"
 log = { version = "0.4.35", features = ["kv"] }
 rustc-hash = "2.1.3"

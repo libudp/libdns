@@ -56,11 +56,11 @@ impl Requester {
                     result.complete(address);
                 }
                 None => {
-                    result.complete_exceptionally(io::ErrorKind::NotFound.into());
+                    result.fail(io::ErrorKind::NotFound.into());
                 }
             },
             Err(error) => {
-                result.complete_exceptionally(error);
+                result.fail(error);
             }
         });
         LookupAction::new(first)
@@ -104,7 +104,7 @@ impl Requester {
                 );
             }
             Err(error) => {
-                promise.complete_exceptionally(error);
+                promise.fail(error);
             }
         }
         promise
@@ -120,7 +120,7 @@ impl Requester {
             Ok(question) => question,
             Err(error) => {
                 let promise = CompletableFuture::new();
-                promise.complete_exceptionally(error);
+                promise.fail(error);
                 return LookupAction::new(promise);
             }
         };
@@ -147,7 +147,7 @@ impl Requester {
                 );
             }
             Err(error) => {
-                promise.complete_exceptionally(error);
+                promise.fail(error);
             }
         }
         LookupAction::new(promise)
