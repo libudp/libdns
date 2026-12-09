@@ -407,6 +407,39 @@ fn tcp_off() {
     manager.shutdown_now();
 }
 
+#[test]
+fn merging() {
+    let server = Server::start(false, |query, _| {
+        thread::sleep(Duration::from_millis(300));
+        let mut message = response(query);
+        message.answers = vec![a("example.com.", EXAMPLE)];
+        Some(message)
+    });
+    let manager = Arc::new(builder(&server).set_merge_limit(8).build().unwrap());
+
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let manager = manager.clone();
+            thread::spawn(move || {
+                manager
+                    .request_default(&question("example.com.", RecordType::A))
+                    .complete()
+                    .unwrap()
+            })
+        })
+        .collect();
+    for handle in handles {
+        assert_eq!(handle.join().unwrap().message().answers.len(), 1);
+    }
+
+    assert!(
+        server.queries() < 4,
+        "{} queries were sent",
+        server.queries()
+    );
+    manager.shutdown_now();
+}
+
 struct Recorder(Arc<Mutex<Vec<String>>>);
 
 impl ConnectionListener for Recorder {
@@ -488,6 +521,7 @@ fn builder_settings() {
         .set_extension_enabled(false)
         .set_early_enabled(true)
         .set_deep_lookup_enabled(false)
+        .set_merge_limit(5)
         .build()
         .unwrap();
 
@@ -499,6 +533,7 @@ fn builder_settings() {
     assert!(!manager.is_extension_enabled());
     assert!(manager.is_early_enabled());
     assert!(!manager.is_deep_lookup_enabled());
+    assert_eq!(manager.merge_limit(), 5);
     assert_eq!(
         manager.lookup_policy(),
         LookupPolicy::of(LookupPolicy::IPV4).unwrap()

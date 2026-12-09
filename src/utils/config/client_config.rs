@@ -24,6 +24,7 @@ pub(crate) struct SessionConfig {
     pub(crate) lookup_policy: LookupPolicy,
     pub(crate) search: Vec<String>,
     pub(crate) ndots: u32,
+    pub(crate) merge_limit: usize,
     pub(crate) max_query_count: Option<usize>,
     pub(crate) early_enabled: bool,
 }
@@ -42,6 +43,7 @@ impl Default for SessionConfig {
             lookup_policy: LookupPolicy::detect(),
             search: Vec::new(),
             ndots: 1,
+            merge_limit: 0,
             max_query_count: Some(16),
             early_enabled: false,
         }

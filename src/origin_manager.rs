@@ -108,6 +108,15 @@ impl OriginManager {
         self.client.session_config().max_query_count
     }
 
+    /// This value is the maximum amount of pending queries that are kept to merge queries with the same question.
+    ///
+    /// Can be set using [`DefaultOriginManagerBuilder::set_merge_limit`].
+    ///
+    /// [`DefaultOriginManagerBuilder::set_merge_limit`]: crate::DefaultOriginManagerBuilder::set_merge_limit
+    pub fn merge_limit(&self) -> usize {
+        self.client.session_config().merge_limit
+    }
+
     /// Size of the read buffer in bytes.
     pub fn max_buffer_size(&self) -> u16 {
         self.client.socket_config().max_buffer_size
