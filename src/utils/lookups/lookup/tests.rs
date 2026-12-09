@@ -839,4 +839,73 @@ mod chains {
 
         assert_eq!(action.complete().unwrap(), [mx]);
     }
+
+    #[test]
+    fn records_of_the_question_only() {
+        let setup = setup(&[FIRST], |_| {});
+        let question = Question {
+            name: "example.com.".to_owned(),
+            rrtype: RecordType::MX,
+            rrclass: ClassCode::IN,
+        };
+        let action = setup.requester.retrieve_records(&question, &[]);
+
+        let mx = record(
+            "example.com.",
+            RData::Mx {
+                preference: 10,
+                exchange: "mail.example.com.".to_owned(),
+            },
+        );
+        let chaos = Record {
+            rrclass: ClassCode::CHAOS,
+            ..mx.clone()
+        };
+        setup.reply(0, |message| {
+            message.answers = vec![chaos.clone(), mx.clone()]
+        });
+
+        assert_eq!(action.complete().unwrap(), [mx]);
+    }
+
+    #[test]
+    fn addresses_of_the_question_type_only() {
+        let setup = setup(&[FIRST], |session| {
+            session.lookup_policy = LookupPolicy::UNORDERED
+        });
+        let action = setup
+            .requester
+            .retrieve_all_by_name(Some("example.com"), &[]);
+
+        let aaaa = Record {
+            name: "example.com.".to_owned(),
+            rrtype: RecordType::AAAA,
+            rrclass: ClassCode::IN,
+            ttl: 300,
+            rdata: RData::Aaaa("2001:db8::1".parse().unwrap()),
+        };
+        // An AAAA record does not answer the A question, so only the address of the A record is used.
+        setup.reply(0, |message| {
+            message.answers = vec![aaaa.clone(), a("example.com.", "192.0.2.7")]
+        });
+        setup.reply(1, |_| {});
+
+        assert_eq!(action.complete().unwrap(), [ip("192.0.2.7")]);
+    }
+
+    #[test]
+    fn records_of_idn() {
+        let setup = setup(&[FIRST], |_| {});
+        let question = Question {
+            name: "bücher.example.".to_owned(),
+            rrtype: RecordType::MX,
+            rrclass: ClassCode::IN,
+        };
+        let _action = setup.requester.retrieve_records(&question, &[]);
+
+        assert_eq!(
+            setup.names(),
+            [("xn--bcher-kva.example.".to_owned(), RecordType::MX)]
+        );
+    }
 }

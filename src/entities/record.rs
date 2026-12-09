@@ -22,6 +22,8 @@ use bytes::{BufMut, Bytes, BytesMut};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+const MAX_TTL: u32 = i32::MAX as u32;
+
 /// A resource record of a [`Message`], as defined in RFC 1035.
 ///
 /// [`Message`]: crate::dns::Message
@@ -236,6 +238,9 @@ impl Record {
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> io::Result<Option<Self>> {
         let start = reader.pos;
+        if reader.remaining() == 0 {
+            return Ok(None);
+        }
         let name = name::decode(reader)?;
         if reader.remaining() < 10 {
             reader.pos = start;
@@ -244,7 +249,11 @@ impl Record {
 
         let rrtype = RecordType::from_code(reader.u16()?);
         let rrclass = ClassCode::from_code(reader.u16()?);
-        let ttl = reader.u32()?;
+        // A TTL with the most significant bit set is treated as zero, RFC 2181, section 8.
+        let ttl = match reader.u32()? {
+            ttl if ttl > MAX_TTL => 0,
+            ttl => ttl,
+        };
         let length = usize::from(reader.u16()?);
         if reader.remaining() < length {
             reader.pos = start;
@@ -293,14 +302,6 @@ fn decode0(buf: &[u8], start: usize, end: usize, rrtype: RecordType) -> io::Resu
         buf: &buf[..end],
         pos: start,
     };
-    match rrtype {
-        RecordType::NS => return name::decode(&mut reader).map(RData::Ns),
-        RecordType::CNAME => return name::decode(&mut reader).map(RData::Cname),
-        RecordType::DNAME => return name::decode(&mut reader).map(RData::Dname),
-        RecordType::PTR => return name::decode(&mut reader).map(RData::Ptr),
-        _ => {}
-    }
-
     match decode_data(&mut reader, rrtype) {
         Ok(rdata) if reader.remaining() == 0 => Ok(rdata),
         _ => Ok(RData::Unknown(Bytes::copy_from_slice(&buf[start..end]))),
@@ -309,6 +310,11 @@ fn decode0(buf: &[u8], start: usize, end: usize, rrtype: RecordType) -> io::Resu
 
 fn decode_data(reader: &mut Reader<'_>, rrtype: RecordType) -> io::Result<RData> {
     match rrtype {
+        // The RDATA of these types is exactly one name, RFC 1035, section 3.3.
+        RecordType::NS => name::decode(reader).map(RData::Ns),
+        RecordType::CNAME => name::decode(reader).map(RData::Cname),
+        RecordType::DNAME => name::decode(reader).map(RData::Dname),
+        RecordType::PTR => name::decode(reader).map(RData::Ptr),
         RecordType::A => Ok(RData::A(Ipv4Addr::from(
             <[u8; 4]>::try_from(reader.take(4)?).unwrap(),
         ))),
@@ -325,7 +331,8 @@ fn decode_data(reader: &mut Reader<'_>, rrtype: RecordType) -> io::Result<RData>
             port: reader.u16()?,
             target: name::decode(reader)?,
         }),
-        RecordType::TXT => {
+        // At least one character-string, RFC 1035, section 3.3.14.
+        RecordType::TXT if reader.remaining() > 0 => {
             let mut values = Vec::new();
             while reader.remaining() > 0 {
                 let length = usize::from(reader.u8()?);

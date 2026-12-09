@@ -121,12 +121,14 @@ impl Message {
 
     /// Decodes a response.
     ///
-    /// The records that are not complete are left out. With `datagram` the message is then flagged as
+    /// The counts of the header must match the records of each section, RFC 1035, section 4.1.1. The records that
+    /// are missing or not complete are left out of a `datagram`, which is then flagged as
     /// [`truncated`](Self::truncated).
     ///
     /// # Errors
     ///
-    /// Returns an error if the message is not a response, or its header or one of its questions is not complete.
+    /// Returns an error if the message is not a response, its header or one of its questions is not complete, or,
+    /// unless it is a `datagram`, one of its records is missing.
     pub fn decode(buf: &[u8], datagram: bool) -> io::Result<Self> {
         let mut reader = Reader::new(buf);
         let xid = reader.u16()?;
@@ -164,11 +166,15 @@ impl Message {
         for _ in 0..counts[0] {
             message.questions.push(Question::decode(&mut reader)?);
         }
-        let _ = decode_records(&mut reader, counts[1], &mut message.answers)?
+        let complete = decode_records(&mut reader, counts[1], &mut message.answers)?
             && decode_records(&mut reader, counts[2], &mut message.authority)?
             && decode_records(&mut reader, counts[3], &mut message.additional)?;
-
-        message.truncated |= datagram && reader.remaining() > 0;
+        if !complete && !datagram {
+            return Err(create_parsing_error(
+                "Message has less records than its header counts",
+            ));
+        }
+        message.truncated |= !complete;
 
         message.rcode = ResponseCode::from_code(
             u16::from(message.extended_rcode()) << EXTENDED_RESPONSE_CODE_SHIFT
@@ -367,7 +373,38 @@ mod tests {
             assert!(datagram.truncated);
             assert_eq!(datagram.answers.len(), 1);
 
-            assert!(!Message::decode(cut, false).unwrap().truncated);
+            assert!(Message::decode(cut, false).is_err());
+        }
+
+        #[test]
+        fn missing_records() {
+            let mut message = response();
+            message.answers = vec![record(
+                "example.com.",
+                RecordType::A,
+                RData::A(Ipv4Addr::new(1, 1, 1, 1)),
+            )];
+            let mut bytes = encode(&message);
+            // Claim three answers, while the message ends right after the first one.
+            bytes[7] = 3;
+
+            let datagram = Message::decode(&bytes, true).unwrap();
+            assert!(datagram.truncated);
+            assert_eq!(datagram.answers.len(), 1);
+            assert!(Message::decode(&bytes, false).is_err());
+        }
+
+        #[test]
+        fn ttl_with_top_bit() {
+            let mut message = response();
+            message.answers = vec![record(
+                "example.com.",
+                RecordType::A,
+                RData::A(Ipv4Addr::new(1, 1, 1, 1)),
+            )];
+            message.answers[0].ttl = 0x8000_0000;
+            let decoded = Message::decode(&encode(&message), false).unwrap();
+            assert_eq!(0, decoded.answers[0].ttl);
         }
 
         #[test]
@@ -388,6 +425,21 @@ mod tests {
                     "example.com.",
                     RecordType::SOA,
                     RData::Unknown(Bytes::from_static(&[0, 0, 1, 2, 3])),
+                ),
+                record(
+                    "example.com.",
+                    RecordType::CNAME,
+                    RData::Unknown(Bytes::new()),
+                ),
+                record(
+                    "example.com.",
+                    RecordType::CNAME,
+                    RData::Unknown(Bytes::from_static(&[0, 0xff, 0xff])),
+                ),
+                record(
+                    "example.com.",
+                    RecordType::TXT,
+                    RData::Unknown(Bytes::new()),
                 ),
             ];
             assert_eq!(Message::decode(&encode(&message), false).unwrap(), message);
