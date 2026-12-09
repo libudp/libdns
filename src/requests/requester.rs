@@ -18,7 +18,7 @@ use crate::entities::message::Question;
 use crate::entities::record::Record;
 use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::OriginProvider;
-use crate::hooks::work::Chain;
+use crate::hooks::work::{Chain, empty};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::{Channel, Client, Request};
 use crate::utils::cache::address_cache_view::AddressCacheView;
@@ -72,6 +72,32 @@ impl Requester {
 
     pub(crate) fn cname_cache(&self) -> &GlobalCacheView {
         &self.cname_cache
+    }
+
+    pub(crate) fn request(
+        self: &Arc<Self>,
+        address: SocketAddr,
+        question: Question,
+        additional_records: Vec<Record>,
+    ) -> CompletableFuture<InteractionCallbackResponse> {
+        let promise = CompletableFuture::new();
+        match self.client.channel() {
+            Ok(channel) => {
+                self.release_when_done(&promise, &channel);
+                self.request_on(
+                    &channel,
+                    address,
+                    question,
+                    additional_records,
+                    promise.clone(),
+                    empty(),
+                );
+            }
+            Err(error) => {
+                promise.complete_exceptionally(error);
+            }
+        }
+        promise
     }
 
     fn release_when_done<T: Send + 'static>(

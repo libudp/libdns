@@ -18,6 +18,7 @@ use crate::entities::inet_socket_address::InetSocketAddress;
 use crate::entities::message::Question;
 use crate::entities::record::Record;
 use crate::hooks::origin_provider::OriginProvider;
+use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::Client;
 use crate::requests::lookup_action::LookupAction;
 use crate::requests::requester::Requester;
@@ -27,7 +28,8 @@ use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::lookups::lookup_policy::LookupPolicy;
 use libudp::utils::concurrent::CompletableFuture;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
-use std::net::IpAddr;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -87,7 +89,8 @@ impl OriginManager {
         self.client.socket_config().extension_enabled
     }
 
-    /// The addresses that the lookups send their queries to, which are the origins of the [`OriginProvider`].
+    /// The addresses that [`request_default`](Self::request_default) sends its queries to, which are
+    /// the origins of the [`OriginProvider`].
     pub fn origins(&self) -> Vec<InetSocketAddress> {
         self.requester.origin_provider().elements()
     }
@@ -137,6 +140,27 @@ impl OriginManager {
         LookupAction::new(safe)
     }
 
+    /// Attempts to retrieve all addresses based on the provided host name.
+    ///
+    /// If the addresses are cached, this will directly return them in a completed [`LookupAction`] without making a
+    /// request.
+    pub fn retrieve_all_by_name(&self, inet_host: &str) -> LookupAction<Vec<IpAddr>> {
+        self.retrieve_all_by_name_with(inet_host, &[])
+    }
+
+    /// Attempts to retrieve all addresses based on the provided host name, with the additional records added to
+    /// every query.
+    ///
+    /// This will always make a request, the cache is not used.
+    pub fn retrieve_all_by_name_with(
+        &self,
+        inet_host: &str,
+        additional_records: &[Record],
+    ) -> LookupAction<Vec<IpAddr>> {
+        self.requester
+            .retrieve_all_by_name(Some(inet_host), additional_records)
+    }
+
     /// Attempts to retrieve the records based on the provided question.
     pub fn retrieve_records(&self, question: &Question) -> LookupAction<Vec<Record>> {
         self.retrieve_records_with(question, &[])
@@ -151,6 +175,59 @@ impl OriginManager {
     ) -> LookupAction<Vec<Record>> {
         self.requester
             .retrieve_records(question, additional_records)
+    }
+
+    /// Sends a query with the provided question to the first of the [`origins`](Self::origins).
+    ///
+    /// Unlike [`retrieve_records`](Self::retrieve_records), this sends a single query and returns its response as it
+    /// is. Aliases are not followed and the caches are not used.
+    pub fn request_default(
+        &self,
+        question: &Question,
+    ) -> LookupAction<InteractionCallbackResponse> {
+        self.request_default_with(question, Vec::new())
+    }
+
+    /// Sends a query with the provided question and additional records to the first of the
+    /// [`origins`](Self::origins).
+    pub fn request_default_with(
+        &self,
+        question: &Question,
+        additional_records: Vec<Record>,
+    ) -> LookupAction<InteractionCallbackResponse> {
+        let address = self
+            .origins()
+            .iter()
+            .find_map(InetSocketAddress::socket_addr);
+        match address {
+            Some(address) => self.execute(address, question, additional_records),
+            None => LookupAction::new(CompletableFuture::failed_future(io::Error::new(
+                io::ErrorKind::NotFound,
+                "There is no server to send the query to",
+            ))),
+        }
+    }
+
+    /// Sends a query with the provided question to the provided address.
+    pub fn request(
+        &self,
+        address: SocketAddr,
+        question: &Question,
+    ) -> LookupAction<InteractionCallbackResponse> {
+        self.execute(address, question, Vec::new())
+    }
+
+    /// Sends a query with the provided question and additional records to the provided address.
+    pub fn execute(
+        &self,
+        address: SocketAddr,
+        question: &Question,
+        additional_records: Vec<Record>,
+    ) -> LookupAction<InteractionCallbackResponse> {
+        LookupAction::new(
+            self.requester
+                .request(address, question.clone(), additional_records),
+        )
     }
 
     /// Shuts down this [`OriginManager`] instance instantly, closing all its connections.
