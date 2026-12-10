@@ -342,6 +342,11 @@ impl Lookup {
                 continue;
             }
             let server = socket.unwrap();
+            if !self.context.channel.is_reachable(server) {
+                // The answers of the other servers are kept, so the search goes on with the next name.
+                index += 1;
+                continue;
+            }
             if !self.context.acquire() {
                 break;
             }
@@ -1362,6 +1367,26 @@ mod tests {
                 .unwrap_err();
             assert_eq!(cached.kind(), io::ErrorKind::NotFound);
             assert_eq!(setup.sent().len(), 1);
+        }
+
+        #[test]
+        fn other_address_family() {
+            let setup = setup(&["[2001:db8::1]:53", FIRST], |_| {});
+            setup
+                .fixture
+                .channel
+                .ipv4_only
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let action = setup
+                .requester
+                .retrieve_all_by_name(Some("example.com"), &[]);
+
+            setup.reply(0, nxdomain);
+
+            let error = action.complete().unwrap_err();
+            assert!(!has_cause(&error));
+            let servers: Vec<SocketAddr> = setup.sent().iter().map(|(server, _)| *server).collect();
+            assert_eq!(servers, [FIRST.parse().unwrap()]);
         }
 
         #[test]

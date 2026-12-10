@@ -412,6 +412,10 @@ impl Channel for UdpChannel {
     fn is_local(&self, address: SocketAddr) -> bool {
         address == self.manager.local_address()
     }
+
+    fn is_reachable(&self, address: SocketAddr) -> bool {
+        self.mapped || address.is_ipv4()
+    }
 }
 
 #[derive(Clone)]

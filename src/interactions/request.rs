@@ -67,6 +67,11 @@ pub(crate) trait Channel: Send + Sync {
         true
     }
 
+    /// Whether the channel can send to the provided address, a socket of IPv4 can not reach a server of IPv6.
+    fn is_reachable(&self, _address: SocketAddr) -> bool {
+        true
+    }
+
     /// The server of a connection that is still open.
     fn connected_to(&self) -> Option<SocketAddr> {
         None
@@ -603,6 +608,7 @@ pub(crate) mod tests {
         pub(crate) attached: Mutex<Vec<Arc<Request>>>,
         pub(crate) closed: AtomicBool,
         pub(crate) failing: AtomicBool,
+        pub(crate) ipv4_only: AtomicBool,
     }
 
     impl FakeChannel {
@@ -614,6 +620,7 @@ pub(crate) mod tests {
                 attached: Mutex::new(Vec::new()),
                 closed: AtomicBool::new(false),
                 failing: AtomicBool::new(false),
+                ipv4_only: AtomicBool::new(false),
             })
         }
 
@@ -662,6 +669,10 @@ pub(crate) mod tests {
 
         fn close(&self) {
             self.closed.store(true, Ordering::SeqCst);
+        }
+
+        fn is_reachable(&self, address: SocketAddr) -> bool {
+            !self.ipv4_only.load(Ordering::SeqCst) || address.is_ipv4()
         }
     }
 
