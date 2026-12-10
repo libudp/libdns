@@ -654,14 +654,18 @@ mod tests {
     fn server(truncated: bool, silent: bool, tcp: bool) -> SocketAddr {
         let (udp, listener) = (0..50)
             .find_map(|_| {
-                let udp = UdpSocket::bind("127.0.0.1:0").ok()?;
-                let port = udp.local_addr().ok()?.port();
-                let listener = if tcp {
-                    TcpListener::bind(("127.0.0.1", port)).ok()
-                } else {
-                    None
+                // The TCP port is taken first: Windows gives out UDP ports one after another, so all of them can
+                // fall into a range that is excluded for TCP.
+                let listener = match tcp {
+                    true => Some(TcpListener::bind("127.0.0.1:0").ok()?),
+                    false => None,
                 };
-                (!tcp || listener.is_some()).then_some((udp, listener))
+                let port = match &listener {
+                    Some(listener) => listener.local_addr().ok()?.port(),
+                    None => 0,
+                };
+                let udp = UdpSocket::bind(("127.0.0.1", port)).ok()?;
+                Some((udp, listener))
             })
             .unwrap();
         let address = udp.local_addr().unwrap();
