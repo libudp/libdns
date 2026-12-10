@@ -369,13 +369,7 @@ impl DefaultOriginManagerBuilder {
 
     /// Sets the search domains. Duplicates are dropped.
     pub fn set_search(mut self, search: Vec<String>) -> Self {
-        let mut unique: Vec<String> = Vec::with_capacity(search.len());
-        for domain in search {
-            if !unique.contains(&domain) {
-                unique.push(domain);
-            }
-        }
-        self.session.search = Some(unique);
+        self.session.search = Some(search);
         self
     }
 
@@ -521,7 +515,7 @@ impl DefaultOriginManagerBuilder {
             default_timeout: Some(self.session.default_timeout.unwrap_or(lookup.timeout)),
             deep_lookup_enabled: self.session.deep_lookup_enabled,
             lookup_policy: policy,
-            search: self.session.search.take().unwrap_or(lookup.search),
+            search: search_domains(self.session.search.take().unwrap_or(lookup.search)),
             ndots: self.session.ndots.unwrap_or(lookup.ndots).min(MAX_NDOTS),
             merge_limit: self.session.merge_limit,
             max_query_count: Some(self.session.max_query_count),
@@ -532,10 +526,36 @@ impl DefaultOriginManagerBuilder {
     }
 }
 
+/// Drops the root domain and duplicates, and a leading dot of a domain, so every candidate is a valid name.
+fn search_domains(search: Vec<String>) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::with_capacity(search.len());
+    for domain in search {
+        let domain = domain.strip_prefix('.').unwrap_or(&domain);
+        if !domain.is_empty() && !unique.iter().any(|known| known == domain) {
+            unique.push(domain.to_owned());
+        }
+    }
+    unique
+}
+
 fn create_listener_proxy(listeners: Vec<Arc<dyn ConnectionListener>>) -> Arc<dyn ListenerProxy> {
     if listeners.is_empty() {
         Arc::new(())
     } else {
         Arc::new(move |_: &Question| listeners.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_search_domain() {
+        let search = [".", "lan.example", ".lan.example", "corp.example", ""]
+            .map(str::to_owned)
+            .to_vec();
+
+        assert_eq!(search_domains(search), ["lan.example", "corp.example"]);
     }
 }
