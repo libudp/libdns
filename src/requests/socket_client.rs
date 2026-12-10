@@ -341,7 +341,9 @@ fn bind_udp(
 ) -> io::Result<Arc<UdpChannel>> {
     let (sender, ready) = mpsc::channel();
     let bind = |address: SocketAddr| {
+        // A socket is handled by a single shard, the default pool would start one per core for every socket.
         DatagramManagerBuilder::new()
+            .set_socket_pool(ScheduledThreadPoolExecutor::new(1, 64)?)
             .set_local_address(address)
             .set_buffer_size(usize::from(socket_config.max_buffer_size))
             .add_event_listener(UdpAdapter {
@@ -927,6 +929,9 @@ mod tests {
                 .map(|channel| channel.manager.local_address().port())
                 .collect();
             assert_eq!(ports.len(), 4);
+            for channel in &client.udp_channels {
+                assert_eq!(channel.manager.socket_pool().shard_count(), 1);
+            }
 
             let server = server(false, false, false);
             for _ in 0..8 {
