@@ -237,7 +237,7 @@ impl Request {
             && message.opt().is_none();
         if self.payload_size.is_some() && unsupported {
             debug!(
-                "{} does not support EDNS, asking again without it",
+                "{} does not support EDNS. Attempting to ask again without it",
                 self.address
             );
             self.client.manager().refuse_extension(&self.origin);
@@ -271,7 +271,7 @@ impl Request {
         } else if options.len() > 1 || options.iter().any(|opt| !is_root(&opt.name)) {
             // Only one OPT record of the root is allowed, RFC 6891, section 6.1.1.
             warn!(
-                "Ignoring response from {} with a malformed OPT record",
+                "Ignoring response from {} with an invalid OPT record",
                 self.address
             );
         } else if !self.is_cookie_valid(message.cookie(), received_over) {

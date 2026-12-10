@@ -171,7 +171,7 @@ impl Message {
             && decode_records(&mut reader, counts[3], &mut message.additional)?;
         if !complete && !datagram {
             return Err(create_parsing_error(
-                "Message has less records than its header counts",
+                "Message has fewer records than its header counts",
             ));
         }
         message.truncated |= !complete;

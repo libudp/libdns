@@ -70,7 +70,7 @@ fn encode0(buf: &mut BytesMut, name: &str) -> io::Result<()> {
         buf.put_u8(byte);
         if buf.len() - at - 1 > MAX_LABEL {
             return Err(check(format!(
-                "Provided label must be between 1 and {MAX_LABEL} bytes: \"{name}\""
+                "Label must be between 1 and {MAX_LABEL} bytes long! Provided: \"{name}\""
             )));
         }
     }
@@ -81,7 +81,7 @@ fn encode0(buf: &mut BytesMut, name: &str) -> io::Result<()> {
     }
     if buf.len() - start > MAX_NAME {
         return Err(check(format!(
-            "name may not exceed {MAX_NAME} bytes: \"{name}\""
+            "Name may not be longer than {MAX_NAME} bytes! Provided: \"{name}\""
         )));
     }
     Ok(())
@@ -91,7 +91,7 @@ fn close_label(buf: &mut BytesMut, at: usize, name: &str) -> io::Result<()> {
     let length = buf.len() - at - 1;
     if length == 0 {
         return Err(check(format!(
-            "Provided label must be between 1 and {MAX_LABEL} bytes: \"{name}\""
+            "Label must be between 1 and {MAX_LABEL} bytes long! Provided: \"{name}\""
         )));
     }
     buf[at] = length as u8;
@@ -107,14 +107,17 @@ fn unescape(bytes: &[u8], name: &str) -> io::Result<(u8, usize)> {
         let value = digits
             .iter()
             .fold(0, |value, digit| value * 10 + u16::from(digit - b'0'));
-        let byte = u8::try_from(value)
-            .map_err(|_| check(format!("Escape \\{value} is not an octet: \"{name}\"")))?;
+        let byte = u8::try_from(value).map_err(|_| {
+            check(format!(
+                "Escape \\{value} is not a valid octet! Provided: \"{name}\""
+            ))
+        })?;
         return Ok((byte, 4));
     }
     match bytes.get(1) {
         Some(&byte) => Ok((byte, 2)),
         None => Err(check(format!(
-            "name may not end with a backslash: \"{name}\""
+            "Name may not end with a backslash. Provided: \"{name}\""
         ))),
     }
 }
