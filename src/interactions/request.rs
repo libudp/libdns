@@ -280,7 +280,8 @@ impl Request {
                 self.address
             );
         } else if received_over == Transport::Udp
-            && !self.channel.is_local(response.local_address())
+            && (self.channel.transport() == Transport::Tcp
+                || !self.channel.is_local(response.local_address()))
         {
             // The response has to arrive on the socket the query was sent from, RFC 5452, section 9.1.
             warn!("Ignoring response from {} on another socket", self.address);
@@ -1308,6 +1309,21 @@ pub(crate) mod tests {
                     .is_none()
             );
             assert!(fixture.client.manager.request(server(), id).is_none());
+        }
+
+        #[test]
+        fn udp_for_tcp() {
+            let fixture = Fixture::with_tcp(|_, _| {});
+            let (request, id) = fixture.execute();
+            request.handle_response(truncated(id), Transport::Udp);
+            let tcp = FakeChannel::new(Transport::Tcp);
+            fixture.client.connected(Ok(tcp.clone()));
+
+            let sent = tcp.written();
+            tcp.request()
+                .handle_response(response(sent[0].xid, "example.com.", None), Transport::Udp);
+
+            assert!(!fixture.result.is_done());
         }
 
         #[test]
