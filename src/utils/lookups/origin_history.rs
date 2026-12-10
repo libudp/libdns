@@ -167,7 +167,9 @@ impl OriginHistory {
     }
 
     fn cache(&self, entry: &Entry, origin_cache: &OriginCacheView) {
-        let skipped = entry.depth == 1 || !is_subdomain(&entry.zone, &self.name);
+        // A server may only give the name servers of its own zone or below, RFC 2181, section 5.4.1.
+        let zone = self.owner.as_deref().unwrap_or(&self.name);
+        let skipped = entry.depth == 1 || !is_subdomain(&entry.zone, zone);
         if skipped {
             return;
         }
@@ -498,6 +500,28 @@ mod tests {
             assert_eq!(history.history().len(), 1);
             assert!(cached(&origins, "example.com.", 0).is_empty());
             assert!(cached(&origins, "www.example.com.", 0).is_empty());
+        }
+
+        #[test]
+        fn zone_of_owner() {
+            let cases = [
+                (".", true),
+                ("com.", true),
+                ("example.com.", true),
+                ("sub.example.com.", false),
+                ("org.", false),
+            ];
+            for (owner, expected) in cases {
+                let (addresses, origins) = caches();
+                let mut history = OriginHistory::new("www.sub.example.com.");
+                history.set_owner(owner);
+                history.on_authority(&ns("example.com.", "ns1.example.com."));
+                history.update_address(&a("ns1.example.com.", 30, 4), &origins);
+                history.finish(&addresses, &origins);
+
+                let cached = cached(&origins, "example.com.", 0);
+                assert_eq!(!cached.is_empty(), expected, "{owner}");
+            }
         }
     }
 }
