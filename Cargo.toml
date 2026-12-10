@@ -14,8 +14,8 @@ exclude = [".github"]
 undocumented_unsafe_blocks = "warn"
 
 [dependencies]
-libev = "0.10.0"
-libudp = "0.7.0"
+libev = "0.10.1"
+libudp = "0.7.1"
 bytes = "1.12.1"
 log = { version = "0.4.35", features = ["kv"] }
 rustc-hash = "2.1.3"
