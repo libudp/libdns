@@ -30,6 +30,7 @@ use log::{debug, warn};
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -115,6 +116,7 @@ pub(crate) struct Request {
     payload_size: Option<u16>,
     cookie: Option<Bytes>,
     is_retry: bool,
+    tcp_retry_started: AtomicBool,
     id: OnceLock<u16>,
 }
 
@@ -168,6 +170,7 @@ impl Request {
             payload_size,
             cookie,
             is_retry,
+            tcp_retry_started: AtomicBool::new(false),
             id: OnceLock::new(),
         })
     }
@@ -482,6 +485,10 @@ impl Request {
     }
 
     fn reconnect(self: &Arc<Self>, fallback: Fallback) {
+        // The query is asked again over TCP only once, the running retry completes the result.
+        if self.tcp_retry_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let this = Arc::clone(self);
         self.client.connect(
             self.address,
@@ -1358,6 +1365,21 @@ pub(crate) mod tests {
                 .handle_fallback_response(response(tcp_id, "example.com.", None));
 
             assert_eq!(fixture.result.get().unwrap().message().xid, tcp_id);
+        }
+
+        #[test]
+        fn tcp_retry_once() {
+            let fixture = Fixture::with_tcp(|session, socket| {
+                session.default_timeout = Some(Duration::from_secs(1));
+                socket.retry_on_timeout = true;
+            });
+            let (request, id) = fixture.execute();
+
+            request.handle_response(truncated(id), Transport::Udp);
+            request.handle_response(truncated(id), Transport::Udp);
+            fixture.channel.run_tasks();
+
+            assert_eq!(fixture.client.connects.lock().unwrap().len(), 1);
         }
 
         #[test]
