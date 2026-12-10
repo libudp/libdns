@@ -411,7 +411,7 @@ impl DefaultOriginManagerBuilder {
             return Err(check("Max buffer size may not be less than 512"));
         }
         if self.socket.socket_count == 0 {
-            return Err(check("Socket count may not be zero"));
+            return Err(check("Socket count may not be negative or zero"));
         }
         if self
             .session
