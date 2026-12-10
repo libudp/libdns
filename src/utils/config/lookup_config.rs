@@ -234,8 +234,10 @@ mod windows {
 
     unsafe fn collect(mut adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<SocketAddr> {
         let mut origins = Vec::new();
+        // SAFETY: the adapter is null or points to an entry of the list, which the caller keeps alive
         while let Some(current) = unsafe { adapter.as_ref() } {
             if current.OperStatus == IfOperStatusUp {
+                // SAFETY: the adapter is an entry of the list, so are its servers
                 for address in unsafe { dns_servers_of(current) } {
                     if !origins.contains(&address) {
                         origins.push(address);
@@ -250,7 +252,9 @@ mod windows {
     unsafe fn dns_servers_of(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Vec<SocketAddr> {
         let mut servers = Vec::new();
         let mut server = adapter.FirstDnsServerAddress;
+        // SAFETY: the server is null or points to an entry of the list of the adapter
         while let Some(entry) = unsafe { server.as_ref() } {
+            // SAFETY: the address of an entry is null or points to a socket address of the list
             let address = unsafe { socket_address(entry.Address.lpSockaddr) };
             servers.extend(address.filter(|address| !is_placeholder(address)));
             server = entry.Next;
@@ -259,9 +263,12 @@ mod windows {
     }
 
     unsafe fn socket_address(address: *const SOCKADDR) -> Option<SocketAddr> {
+        // SAFETY: the address is null or points to a socket address
         match unsafe { address.as_ref() }?.sa_family {
             AF_INET => {
+                // SAFETY: the family says the address is an IPv4 one
                 let address = unsafe { &*address.cast::<SOCKADDR_IN>() };
+                // SAFETY: every variant of the union is the same four bytes
                 let octets = unsafe { address.sin_addr.S_un.S_addr }.to_ne_bytes();
                 Some(SocketAddr::new(
                     Ipv4Addr::from(octets).into(),
@@ -269,8 +276,11 @@ mod windows {
                 ))
             }
             AF_INET6 => {
+                // SAFETY: the family says the address is an IPv6 one
                 let address = unsafe { &*address.cast::<SOCKADDR_IN6>() };
+                // SAFETY: every variant of the union is the same sixteen bytes
                 let octets = unsafe { address.sin6_addr.u.Byte };
+                // SAFETY: every variant of the union is the same four bytes
                 let scope = unsafe { address.Anonymous.sin6_scope_id };
                 Some(SocketAddr::V6(SocketAddrV6::new(
                     Ipv6Addr::from(octets),

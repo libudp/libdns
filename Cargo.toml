@@ -10,6 +10,9 @@ keywords = ["dns", "resolver", "network", "libudp"]
 categories = ["network-programming", "asynchronous"]
 exclude = [".github"]
 
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
 [dependencies]
 libev = "0.10.0"
 libudp = "0.7.0"
