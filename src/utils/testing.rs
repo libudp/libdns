@@ -15,7 +15,25 @@
  */
 
 use std::net::IpAddr;
+use std::sync::Mutex;
 
 pub(crate) fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
+}
+
+/// Keeps every value it captures, in order, from any thread.
+pub(crate) struct ArgumentCaptor<T>(Mutex<Vec<T>>);
+
+impl<T: Clone> ArgumentCaptor<T> {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    pub(crate) fn capture(&self, value: T) {
+        self.0.lock().unwrap().push(value);
+    }
+
+    pub(crate) fn all_values(&self) -> Vec<T> {
+        self.0.lock().unwrap().clone()
+    }
 }

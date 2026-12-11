@@ -469,7 +469,7 @@ fn merging() {
     manager.shutdown_now();
 }
 
-struct Recorder(Arc<Mutex<Vec<String>>>);
+struct Recorder(Mutex<Vec<String>>);
 
 impl ConnectionListener for Recorder {
     fn on_request(&self, _: &mut dyn Work, address: SocketAddr, result: Result<(), &io::Error>) {
@@ -485,10 +485,9 @@ impl ConnectionListener for Recorder {
 #[test]
 fn tells_listeners() {
     let server = Server::start(false, answer(&[("example.com.", EXAMPLE)]));
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let written = Arc::clone(&log);
+    let log = Arc::new(Recorder(Mutex::new(Vec::new())));
     let manager = builder(&server)
-        .add_connection_listener(Arc::new(Recorder(Arc::clone(&written))))
+        .add_connection_listener(Arc::clone(&log) as Arc<dyn ConnectionListener>)
         .build()
         .unwrap();
 
@@ -502,7 +501,7 @@ fn tells_listeners() {
         .unwrap();
 
     assert_eq!(
-        *log.lock().unwrap(),
+        *log.0.lock().unwrap(),
         [format!("{} written", server.address), "success".to_owned()]
     );
     manager.shutdown_now();
