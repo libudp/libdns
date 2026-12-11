@@ -106,7 +106,10 @@ pub(crate) trait Client: Send + Sync {
     fn connect(&self, address: SocketAddr, on_connected: OnConnected);
 }
 
-pub(crate) type OnConnected = Box<dyn FnOnce(io::Result<Arc<dyn Channel>>) + Send>;
+pub(crate) type OnConnected = Box<dyn FnOnce(Connected) + Send>;
+
+/// The channel of a new connection, or the error of the connection.
+type Connected = io::Result<Arc<dyn Channel>>;
 
 type Fallback = Box<dyn FnOnce(io::Error) + Send>;
 
@@ -611,11 +614,13 @@ pub(crate) mod tests {
 
     type Task = Box<dyn FnOnce() + Send>;
 
+    type Requests = Vec<Arc<Request>>;
+
     pub(crate) struct FakeChannel {
         pub(crate) transport: Transport,
         pub(crate) writes: Mutex<Vec<(SocketAddr, Message)>>,
         pub(crate) tasks: Mutex<Vec<(Duration, Task)>>,
-        pub(crate) attached: Mutex<Vec<Arc<Request>>>,
+        pub(crate) attached: Mutex<Requests>,
         pub(crate) closed: AtomicBool,
         pub(crate) failing: AtomicBool,
         pub(crate) ipv4_only: AtomicBool,
