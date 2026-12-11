@@ -65,11 +65,16 @@ pub(crate) struct SocketClient {
     owns_events: bool,
     udp_channels: Vec<Arc<UdpChannel>>,
     local_address: Option<SocketAddr>,
-    me: Arc<OnceLock<Weak<SocketClient>>>,
+    me: Arc<ClientReference>,
     tcp: Option<Tcp>,
     pending_id: AtomicU64,
-    idle: Arc<Mutex<HashMap<SocketAddr, Arc<dyn Channel>>>>,
+    idle: Arc<Mutex<Channels>>,
 }
+
+/// The client itself, set once it is created, so the adapters of its sockets can reach it.
+type ClientReference = OnceLock<Weak<SocketClient>>;
+
+type Channels = HashMap<SocketAddr, Arc<dyn Channel>>;
 
 struct Tcp {
     manager: SocketManager,
@@ -296,7 +301,9 @@ fn run(events: &ScheduledThreadPoolExecutor, task: impl FnOnce() + Send + 'stati
 }
 
 #[derive(Default)]
-struct Pending(Mutex<HashMap<SocketAddr, VecDeque<(u64, OnConnected)>>>);
+struct Pending(Mutex<Queues>);
+
+type Queues = HashMap<SocketAddr, VecDeque<(u64, OnConnected)>>;
 
 impl Pending {
     fn add(&self, address: SocketAddr, id: u64, on_connected: OnConnected) {
@@ -336,7 +343,7 @@ fn mapped(address: SocketAddr) -> SocketAddr {
 }
 
 fn bind_udp(
-    me: &Arc<OnceLock<Weak<SocketClient>>>,
+    me: &Arc<ClientReference>,
     events: &ScheduledThreadPoolExecutor,
     socket_config: &SocketConfig,
     local_address: Option<SocketAddr>,
@@ -424,7 +431,7 @@ impl Channel for UdpChannel {
 
 #[derive(Clone)]
 struct UdpAdapter {
-    client: Arc<OnceLock<Weak<SocketClient>>>,
+    client: Arc<ClientReference>,
     events: ScheduledThreadPoolExecutor,
     ready: mpsc::Sender<DatagramThreadChannel<Datagram, Datagram>>,
 }
@@ -473,10 +480,13 @@ impl DatagramListenerAdapter<Datagram, Datagram> for UdpAdapter {
 struct TcpChannel {
     channel: StreamChannel<BytesMut, BytesMut>,
     events: ScheduledThreadPoolExecutor,
-    attached: Arc<Mutex<Option<Arc<Request>>>>,
+    attached: Arc<Mutex<Attached>>,
     remote: Option<SocketAddr>,
     open: Arc<AtomicBool>,
 }
+
+/// The query that is asked over a connection.
+type Attached = Option<Arc<Request>>;
 
 impl Channel for TcpChannel {
     fn transport(&self) -> Transport {
@@ -519,7 +529,7 @@ fn schedule(executor: &ExecutorCompletionService, delay: Duration, task: Box<dyn
 struct TcpAdapter {
     events: ScheduledThreadPoolExecutor,
     pending: Arc<Pending>,
-    attached: Arc<Mutex<Option<Arc<Request>>>>,
+    attached: Arc<Mutex<Attached>>,
     framing: PacketBufferHandler,
     remote: Option<SocketAddr>,
     open: Arc<AtomicBool>,
