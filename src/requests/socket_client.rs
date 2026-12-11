@@ -387,9 +387,10 @@ impl Channel for UdpChannel {
         Transport::Udp
     }
 
-    fn write(&self, address: SocketAddr, message: &Message) -> io::Result<()> {
+    fn write(&self, address: SocketAddr, id: u16, message: &Message) -> io::Result<()> {
         let mut content = BytesMut::with_capacity(QUERY_CAPACITY);
         message.encode(&mut content)?;
+        content[..2].copy_from_slice(&id.to_be_bytes());
         let recipient = if self.mapped {
             mapped(address)
         } else {
@@ -482,9 +483,11 @@ impl Channel for TcpChannel {
         Transport::Tcp
     }
 
-    fn write(&self, _address: SocketAddr, message: &Message) -> io::Result<()> {
+    fn write(&self, _address: SocketAddr, id: u16, message: &Message) -> io::Result<()> {
         let mut content = BytesMut::with_capacity(QUERY_CAPACITY);
         PacketBufferHandler::write(message, &mut content)?;
+        // The message follows its length of two bytes.
+        content[2..4].copy_from_slice(&id.to_be_bytes());
         self.channel.send_message(content).complete()?;
         Ok(())
     }
@@ -777,7 +780,7 @@ mod tests {
     fn is_closed(channel: &Arc<dyn Channel>, server: SocketAddr) -> bool {
         (0..100).any(|_| {
             thread::sleep(Duration::from_millis(20));
-            channel.write(server, &Message::default()).is_err()
+            channel.write(server, 0, &Message::default()).is_err()
         })
     }
 
