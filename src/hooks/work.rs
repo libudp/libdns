@@ -21,12 +21,23 @@ use crate::entities::response_code::ResponseCode;
 use crate::hooks::connection_listener::ConnectionListener;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 pub(crate) type Chain = Arc<[Arc<dyn ConnectionListener>]>;
 
+/// One empty chain shared by every query without listeners.
+static EMPTY: LazyLock<Chain> = LazyLock::new(|| Arc::from(Vec::new()));
+
 pub(crate) fn empty() -> Chain {
-    Arc::from(Vec::new())
+    Arc::clone(&EMPTY)
+}
+
+pub(crate) fn listeners_raw(listeners: Vec<Arc<dyn ConnectionListener>>) -> Chain {
+    if listeners.is_empty() {
+        empty()
+    } else {
+        listeners.into()
+    }
 }
 
 /// Type representing a pending query.
