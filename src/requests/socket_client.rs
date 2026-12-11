@@ -28,12 +28,14 @@ use bytes::BytesMut;
 use libev::entities::channel::concrete::ThreadChannel as StreamChannel;
 use libev::entities::channel::middleman::BufferedChannel;
 use libev::hooks::{EventListener, ListenerAdapter};
+use libev::requests::sockactions::SocketAction;
 use libev::{DefaultSocketManagerBuilder, SocketManager};
 use libudp::entities::channel::concrete::ThreadChannel as DatagramThreadChannel;
 use libudp::entities::channel::middleman::DatagramChannel;
 use libudp::hooks::{
     EventListener as DatagramEventListener, ListenerAdapter as DatagramListenerAdapter,
 };
+use libudp::requests::sockactions::SocketAction as DatagramSocketAction;
 use libudp::utils::concurrent::{ExecutorCompletionService, ScheduledThreadPoolExecutor};
 use libudp::{
     DefaultSocketManagerBuilder as DatagramManagerBuilder, Message as Datagram,
@@ -393,8 +395,9 @@ impl Channel for UdpChannel {
         } else {
             address
         };
-        self.channel.write(Datagram::new(content, recipient))?;
-        self.channel.flush()?;
+        self.channel
+            .send_message(Datagram::new(content, recipient))
+            .complete()?;
         Ok(())
     }
 
@@ -482,8 +485,7 @@ impl Channel for TcpChannel {
     fn write(&self, _address: SocketAddr, message: &Message) -> io::Result<()> {
         let mut content = BytesMut::with_capacity(QUERY_CAPACITY);
         PacketBufferHandler::write(message, &mut content)?;
-        self.channel.write(content)?;
-        self.channel.flush()?;
+        self.channel.send_message(content).complete()?;
         Ok(())
     }
 
