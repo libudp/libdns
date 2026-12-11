@@ -60,7 +60,7 @@ fn walk(
 }
 
 fn check_unique(name: &str, first: &str, second: &str) -> io::Result<()> {
-    if name::normalize(first) == name::normalize(second) {
+    if name::eq_ignore_case(first, second) {
         let message = format!("Cannot resolve a CNAME with itself! Name: {name}");
         return Err(io::Error::new(
             io::ErrorKind::NotFound,

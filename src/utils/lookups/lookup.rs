@@ -672,15 +672,18 @@ impl Lookup {
     ) -> bool {
         let from = question.name.to_ascii_lowercase();
         response.answers.iter().any(|record| {
-            let to = record.name.to_ascii_lowercase();
-            self.types.contains(&record.rrtype) && to != from && leads_to(&from, &to, names)
+            self.types.contains(&record.rrtype)
+                && !from.eq_ignore_ascii_case(&record.name)
+                && leads_to(&from, &record.name.to_ascii_lowercase(), names)
         })
     }
 
     fn is_valid(&self, from: &str, record: &Record, names: &HashMap<String, String>) -> bool {
+        if from.eq_ignore_ascii_case(&record.name) {
+            return true;
+        }
         let to = record.name.to_ascii_lowercase();
-        from == to
-            || leads_to(from, &to, names)
+        leads_to(from, &to, names)
             || self
                 .requester()
                 .client()
