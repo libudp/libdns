@@ -20,8 +20,12 @@ use bytes::Bytes;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub(crate) const CLIENT_COOKIE_LENGTH: usize = 8;
+
+/// How long the local address picked for a server is used before it is picked again.
+const LOCAL_ADDRESS_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The number of responses without a cookie after which a server is taken to no longer send cookies.
 const MAX_COOKIE_MISSES: u8 = 3;
@@ -45,6 +49,8 @@ struct OriginInfo {
 pub(crate) struct ConnectionManager {
     connections: Mutex<HashMap<SocketAddr, Arc<Mutex<Connection>>>>,
     origins: Mutex<HashMap<Origin, OriginInfo>>,
+    /// The local address picked for every server, with the time it was picked.
+    local_addresses: Mutex<HashMap<SocketAddr, (IpAddr, Instant)>>,
 }
 
 impl ConnectionManager {
@@ -52,6 +58,7 @@ impl ConnectionManager {
         Self {
             connections: Mutex::new(HashMap::new()),
             origins: Mutex::new(HashMap::new()),
+            local_addresses: Mutex::new(HashMap::new()),
         }
     }
 
@@ -104,17 +111,26 @@ impl ConnectionManager {
     /// The server as seen from the local address the system sends to it from.
     pub(crate) fn origin(&self, address: SocketAddr) -> Origin {
         let address = canonical(address);
+        let now = Instant::now();
+        let cached = lock(&self.local_addresses)
+            .get(&address)
+            .filter(|(_, picked)| now.duration_since(*picked) < LOCAL_ADDRESS_TIMEOUT)
+            .map(|(local, _)| *local);
+        if let Some(local) = cached {
+            return (local, address);
+        }
         let unspecified = match address {
             SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         };
-        // Connecting a datagram socket sends nothing, it only picks the route.
+        // Connecting a datagram socket sends nothing, it only picks the local address.
         let local = UdpSocket::bind((unspecified, 0))
             .and_then(|socket| {
                 socket.connect(address)?;
                 socket.local_addr()
             })
             .map_or(unspecified, |local| local.ip());
+        lock(&self.local_addresses).insert(address, (local, now));
         (local, address)
     }
 
@@ -486,6 +502,20 @@ mod tests {
             manager.refuse_extension(&origin);
             assert!(manager.is_extension_refused(&origin));
             assert!(!manager.is_extension_refused(&manager.origin(other())));
+        }
+
+        #[test]
+        fn local_address_timeout() {
+            let manager = Manager::new();
+            let local = manager.origin(server()).0;
+            let elsewhere: IpAddr = "192.0.2.200".parse().unwrap();
+            let now = Instant::now();
+            lock(&manager.local_addresses).insert(server(), (elsewhere, now));
+            assert_eq!(manager.origin(server()).0, elsewhere);
+
+            lock(&manager.local_addresses)
+                .insert(server(), (elsewhere, now - LOCAL_ADDRESS_TIMEOUT));
+            assert_eq!(manager.origin(server()).0, local);
         }
     }
 }
