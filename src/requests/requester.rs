@@ -68,8 +68,11 @@ pub(crate) struct Requester {
     origin_cache: Arc<OriginCacheView>,
     cname_cache: Arc<GlobalCacheView>,
     listener_proxy: Arc<dyn ListenerProxy>,
-    inflight: Mutex<HashMap<QueryKey, Vec<Waiter>>>,
+    inflight: Mutex<Waiters>,
 }
+
+/// The queries that are being asked, with the queries that wait for the same answer.
+type Waiters = HashMap<QueryKey, Vec<Waiter>>;
 
 mod addresses;
 
