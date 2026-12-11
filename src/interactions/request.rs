@@ -54,7 +54,8 @@ impl fmt::Display for Transport {
 pub(crate) trait Channel: Send + Sync {
     fn transport(&self) -> Transport;
 
-    fn write(&self, address: SocketAddr, message: &Message) -> io::Result<()>;
+    /// Writes the message with the provided id in place of its own.
+    fn write(&self, address: SocketAddr, id: u16, message: &Message) -> io::Result<()>;
 
     fn schedule(&self, delay: Duration, task: Box<dyn FnOnce() + Send>);
 
@@ -113,8 +114,8 @@ pub(crate) struct Request {
     client: Arc<dyn Client>,
     channel: Arc<dyn Channel>,
     address: SocketAddr,
-    question: Question,
-    additional_records: Vec<Record>,
+    /// The message to send, built once, its id is set when it is written.
+    message: Message,
     result: CompletableFuture<InteractionCallbackResponse>,
     listener: Chain,
     origin: Origin,
@@ -163,12 +164,27 @@ impl Request {
             Self::payload_size(client.as_ref(), channel.as_ref(), &additional_records)
                 .filter(|_| !client.manager().is_extension_refused(&origin));
         let cookie = payload_size.map(|_| client.manager().cookie(&origin));
+        let mut additional = additional_records;
+        if let (Some(size), Some(cookie)) = (payload_size, &cookie) {
+            additional.push(Record::opt(
+                size,
+                0,
+                0,
+                0,
+                vec![Extension::cookie(cookie.clone())],
+            ));
+        }
+        let message = Message {
+            deep_lookup: client.session_config().deep_lookup_enabled,
+            questions: vec![question],
+            additional,
+            ..Message::default()
+        };
         Arc::new(Self {
             client,
             channel,
             address,
-            question,
-            additional_records,
+            message,
             result,
             listener,
             origin,
@@ -199,6 +215,16 @@ impl Request {
             .iter()
             .any(|record| record.rrtype == RecordType::OPT);
         (size > 0 && !has_opt).then_some(size)
+    }
+
+    fn question(&self) -> &Question {
+        &self.message.questions[0]
+    }
+
+    /// The additional records of the message, without the OPT record added for the server.
+    fn additional_records(&self) -> &[Record] {
+        let added = usize::from(self.payload_size.is_some());
+        &self.message.additional[..self.message.additional.len() - added]
     }
 
     pub(crate) fn is_done(&self) -> bool {
@@ -274,7 +300,7 @@ impl Request {
         } else if !self.is_question(&questions[0]) {
             warn!(
                 "Received response for a question that is not currently expected. Expected: {:?}, Found: {response:?}",
-                self.question
+                self.question()
             );
         } else if options.len() > 1 || options.iter().any(|opt| !is_root(&opt.name)) {
             // Only one OPT record of the root is allowed, RFC 6891, section 6.1.1.
@@ -300,7 +326,7 @@ impl Request {
     }
 
     fn is_question(&self, question: &Question) -> bool {
-        let expected = &self.question;
+        let expected = self.question();
         expected.name.eq_ignore_ascii_case(&question.name)
             && expected.rrtype == question.rrtype
             && expected.rrclass == question.rrclass
@@ -353,8 +379,8 @@ impl Request {
             Arc::clone(&self.client),
             Arc::clone(&self.channel),
             self.address,
-            self.question.clone(),
-            self.additional_records.clone(),
+            self.question().clone(),
+            self.additional_records().to_vec(),
             self.result.clone(),
             Arc::clone(&self.listener),
             true,
@@ -374,8 +400,10 @@ impl Request {
             .enqueue(Arc::clone(self), self.address)
         else {
             // We did exhaust the id space, fail the query
-            let error =
-                io::Error::other(format!("Failed to get id for question {:?}", self.question));
+            let error = io::Error::other(format!(
+                "Failed to get id for question {:?}",
+                self.question()
+            ));
             WorkTask::new(self.listener.clone()).on_request(self.address, Err(&error));
             self.on_failure(&format!("Failed to send {transport} packet"), Some(error));
             return;
@@ -389,9 +417,10 @@ impl Request {
 
         debug!(
             "Sending {transport} packet with id {id} to {}: {:?}",
-            self.address, self.question
+            self.address,
+            self.question()
         );
-        match self.channel.write(self.address, &self.create_message(id)) {
+        match self.channel.write(self.address, id, &self.message) {
             Ok(()) => {
                 WorkTask::new(self.listener.clone()).on_request(self.address, Ok(()));
                 self.schedule_timeout();
@@ -401,26 +430,6 @@ impl Request {
                 self.on_failure(&format!("Failed to send {transport} packet"), Some(error));
             }
         };
-    }
-
-    fn create_message(&self, id: u16) -> Message {
-        let mut additional = self.additional_records.clone();
-        if let (Some(size), Some(cookie)) = (self.payload_size, &self.cookie) {
-            additional.push(Record::opt(
-                size,
-                0,
-                0,
-                0,
-                vec![Extension::cookie(cookie.clone())],
-            ));
-        }
-        Message {
-            xid: id,
-            deep_lookup: self.client.session_config().deep_lookup_enabled,
-            questions: vec![self.question.clone()],
-            additional,
-            ..Message::default()
-        }
     }
 
     fn on_complete(self: &Arc<Self>, outcome: Outcome) {
@@ -518,8 +527,8 @@ impl Request {
             Arc::clone(&self.client),
             Arc::clone(&tcp_channel),
             self.address,
-            self.question.clone(),
-            self.additional_records.clone(),
+            self.question().clone(),
+            self.additional_records().to_vec(),
             tcp_result.clone(),
             Arc::clone(&self.listener),
         );
@@ -651,11 +660,15 @@ pub(crate) mod tests {
             self.transport
         }
 
-        fn write(&self, address: SocketAddr, message: &Message) -> io::Result<()> {
+        fn write(&self, address: SocketAddr, id: u16, message: &Message) -> io::Result<()> {
             if self.failing.load(Ordering::SeqCst) {
                 return Err(io::Error::other("write failed"));
             }
-            self.writes.lock().unwrap().push((address, message.clone()));
+            let message = Message {
+                xid: id,
+                ..message.clone()
+            };
+            self.writes.lock().unwrap().push((address, message));
             Ok(())
         }
 
