@@ -843,10 +843,9 @@ mod tests {
     use crate::utils::config::client_config::SessionConfig;
     use crate::utils::config::lookup_config::LookupConfig;
     use crate::utils::lookups::lookup_policy::LookupPolicy;
-    use crate::utils::testing::ip;
+    use crate::utils::testing::{ArgumentCaptor, ip};
     use libudp::requests::sockactions::SocketAction;
     use std::net::SocketAddr;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const FIRST: &str = "192.0.2.1:53";
@@ -981,15 +980,12 @@ mod tests {
 
     struct Recorder {
         number: usize,
-        log: Arc<Mutex<Vec<String>>>,
+        log: Arc<ArgumentCaptor<String>>,
     }
 
     impl Recorder {
         fn note(&self, event: String) {
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("{}:{event}", self.number));
+            self.log.capture(format!("{}:{event}", self.number));
         }
     }
 
@@ -1029,8 +1025,8 @@ mod tests {
     fn recording(
         origins: &[&str],
         configure: impl FnOnce(&mut SessionConfig),
-    ) -> (Setup, Arc<Mutex<Vec<String>>>) {
-        let log = Arc::new(Mutex::new(Vec::new()));
+    ) -> (Setup, Arc<ArgumentCaptor<String>>) {
+        let log = Arc::new(ArgumentCaptor::new());
         let (count, written) = (AtomicU64::new(0), Arc::clone(&log));
         let provider = move |_: &Question| -> Vec<Arc<dyn ConnectionListener>> {
             vec![Arc::new(Recorder {
@@ -1041,8 +1037,8 @@ mod tests {
         (setup_with(origins, configure, Arc::new(provider)), log)
     }
 
-    fn events(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-        log.lock().unwrap().clone()
+    fn events(log: &ArgumentCaptor<String>) -> Vec<String> {
+        log.all_values()
     }
 
     struct Rejecting(IpAddr);
@@ -1053,11 +1049,11 @@ mod tests {
         }
     }
 
-    struct Tag(&'static str, Arc<Mutex<Vec<&'static str>>>, bool);
+    struct Tag(&'static str, Arc<ArgumentCaptor<&'static str>>, bool);
 
     impl ConnectionListener for Tag {
         fn on_success(&self, work: &mut dyn Work) {
-            self.1.lock().unwrap().push(self.0);
+            self.1.capture(self.0);
             if self.2 {
                 work.on_success();
             }
@@ -1241,7 +1237,7 @@ mod tests {
 
         #[test]
         fn chain_order() {
-            let log = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::new(ArgumentCaptor::new());
             let written = Arc::clone(&log);
             let provider = move |_: &Question| -> Vec<Arc<dyn ConnectionListener>> {
                 vec![
@@ -1258,12 +1254,12 @@ mod tests {
             });
 
             action.complete().unwrap();
-            assert_eq!(*log.lock().unwrap(), ["first", "second"]);
+            assert_eq!(log.all_values(), ["first", "second"]);
         }
 
         #[test]
         fn chain_stop() {
-            let log = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::new(ArgumentCaptor::new());
             let written = Arc::clone(&log);
             let provider = move |_: &Question| -> Vec<Arc<dyn ConnectionListener>> {
                 vec![
@@ -1280,7 +1276,7 @@ mod tests {
             });
 
             action.complete().unwrap();
-            assert_eq!(*log.lock().unwrap(), ["first"]);
+            assert_eq!(log.all_values(), ["first"]);
         }
 
         #[test]

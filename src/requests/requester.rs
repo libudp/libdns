@@ -309,7 +309,7 @@ mod tests {
     use crate::utils::cache::global_cache_view::GlobalCacheView;
     use crate::utils::config::lookup_config::LookupConfig;
     use crate::utils::lookups::lookup_policy::LookupPolicy;
-    use crate::utils::testing::ip;
+    use crate::utils::testing::{ArgumentCaptor, ip};
     use libudp::requests::sockactions::SocketAction;
     use std::net::IpAddr;
     use std::time::Duration;
@@ -408,25 +408,25 @@ mod tests {
             .handle_response(response(id, name, None), Transport::Udp);
     }
 
-    struct Recorder(Arc<Mutex<Vec<&'static str>>>);
+    struct Recorder(Arc<ArgumentCaptor<&'static str>>);
 
     impl ConnectionListener for Recorder {
         fn on_request(&self, _: &mut dyn Work, _: SocketAddr, _: Result<(), &io::Error>) {
-            self.0.lock().unwrap().push("request");
+            self.0.capture("request");
         }
 
         fn on_success(&self, _: &mut dyn Work) {
-            self.0.lock().unwrap().push("success");
+            self.0.capture("success");
         }
 
         fn on_failure(&self, _: &mut dyn Work, _: &io::Error) {
-            self.0.lock().unwrap().push("failure");
+            self.0.capture("failure");
         }
     }
 
     fn watch(
         requester: &Arc<Requester>,
-        log: &Arc<Mutex<Vec<&'static str>>>,
+        log: &Arc<ArgumentCaptor<&'static str>>,
     ) -> CompletableFuture<InteractionCallbackResponse> {
         let promise = CompletableFuture::new();
         let channel = requester.client().channel().unwrap();
@@ -764,21 +764,21 @@ mod tests {
         #[test]
         fn waiter_success() {
             let (fixture, requester) = merging();
-            let log = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::new(ArgumentCaptor::new());
             watch(&requester, &log);
             let waiting = watch(&requester, &log);
-            assert_eq!(*log.lock().unwrap(), ["request"]);
+            assert_eq!(log.all_values(), ["request"]);
 
             answer(&fixture, "example.com.");
 
             waiting.get().unwrap();
-            assert_eq!(*log.lock().unwrap(), ["request", "success"]);
+            assert_eq!(log.all_values(), ["request", "success"]);
         }
 
         #[test]
         fn waiter_failure() {
             let (fixture, requester) = merging();
-            let log = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::new(ArgumentCaptor::new());
             watch(&requester, &log);
             let waiting = watch(&requester, &log);
 
@@ -787,7 +787,7 @@ mod tests {
             request.on_failure("failed", Some(io::Error::other("broken")));
 
             assert!(waiting.get().is_err());
-            assert_eq!(*log.lock().unwrap(), ["request", "failure"]);
+            assert_eq!(log.all_values(), ["request", "failure"]);
         }
 
         #[test]
