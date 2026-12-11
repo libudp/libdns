@@ -261,19 +261,28 @@ pub(crate) fn normalize(name: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether both are the same name, compared like [`normalize`] without lowercasing a copy.
+pub(crate) fn eq_ignore_case(first: &str, second: &str) -> bool {
+    strip_root(first).eq_ignore_ascii_case(strip_root(second))
+}
+
 pub(crate) fn is_subdomain(name: &str, domain: &str) -> bool {
-    let (name, domain) = (normalize(name), normalize(domain));
+    let (name, domain) = (strip_root(name), strip_root(domain));
+    let Some(split) = name.len().checked_sub(domain.len()) else {
+        return false;
+    };
     domain.is_empty()
-        || name == domain
-        || name
-            .strip_suffix(&*domain)
-            .is_some_and(|prefix| !prefix.is_empty() && is_separator(prefix, prefix.len() - 1))
+        || name.as_bytes()[split..].eq_ignore_ascii_case(domain.as_bytes())
+            && (split == 0 || is_separator(name, split - 1))
 }
 
 pub(crate) fn qualified(name: &str) -> String {
-    let mut name = strip_root(name).to_ascii_lowercase();
-    name.push('.');
-    name
+    let name = strip_root(name);
+    let mut qualified = String::with_capacity(name.len() + 1);
+    qualified.push_str(name);
+    qualified.make_ascii_lowercase();
+    qualified.push('.');
+    qualified
 }
 
 pub(crate) fn randomize_case(name: &str) -> String {
@@ -456,6 +465,8 @@ mod tests {
         assert_ne!(normalize("\u{212a}a.com"), normalize("ka.com"));
         assert_eq!("bücher.", qualified("BüCHER"));
         assert_eq!("a\\.", normalize("a\\."));
+        assert!(eq_ignore_case("WWW.Example.COM.", "www.example.com"));
+        assert!(!eq_ignore_case("\u{212a}a.com", "ka.com"));
     }
 
     #[test]
@@ -471,6 +482,8 @@ mod tests {
             (".", ".", true),
             ("www\\.example.com.", "example.com.", false),
             ("a\\\\.example.com.", "example.com.", true),
+            ("www.BüCHER.de.", "bücher.de", true),
+            ("example.com.", "www.example.com.", false),
         ];
         for (name, zone, expected) in cases {
             assert_eq!(expected, is_subdomain(name, zone), "{name} {zone}");
