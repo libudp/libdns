@@ -290,11 +290,12 @@ impl Request {
     ) -> bool {
         let message = response.message();
         let questions = &message.questions;
-        let options = message
+        let mut options = message
             .additional
             .iter()
-            .filter(|record| record.rrtype == RecordType::OPT)
-            .collect::<Vec<_>>();
+            .filter(|record| record.rrtype == RecordType::OPT);
+        let invalid_opt =
+            options.next().is_some_and(|opt| !is_root(&opt.name)) || options.next().is_some();
         if questions.len() != 1 {
             warn!("Received response with invalid number of questions: {response:?}");
         } else if !self.is_question(&questions[0]) {
@@ -302,7 +303,7 @@ impl Request {
                 "Received response for a question that is not currently expected. Expected: {:?}, Found: {response:?}",
                 self.question()
             );
-        } else if options.len() > 1 || options.iter().any(|opt| !is_root(&opt.name)) {
+        } else if invalid_opt {
             // Only one OPT record of the root is allowed, RFC 6891, section 6.1.1.
             warn!(
                 "Ignoring response from {} with an invalid OPT record",
