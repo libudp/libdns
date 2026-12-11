@@ -33,6 +33,9 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+/// The cached addresses of a name, or the cached failure.
+type Addresses = io::Result<Vec<IpAddr>>;
+
 // Use a fairly large TTL (1 day, i.e. 86400 seconds).
 const ELEMENT_TTL: u32 = 24 * 60 * 60;
 
@@ -221,11 +224,7 @@ impl Requester {
         records
     }
 
-    pub(crate) fn cached(
-        &self,
-        name: &str,
-        additional_records: &[Record],
-    ) -> Option<io::Result<Vec<IpAddr>>> {
+    pub(crate) fn cached(&self, name: &str, additional_records: &[Record]) -> Option<Addresses> {
         let session = self.client.session_config();
         // The names are checked in the order of the lookup. A failure only means that this name does not exist,
         // the lookup goes on with the next one, but a name that is not cached has to be asked first.
@@ -244,7 +243,7 @@ impl Requester {
         &self,
         name: &str,
         additional_records: &[Record],
-    ) -> Option<io::Result<Vec<IpAddr>>> {
+    ) -> Option<Addresses> {
         let policy = self.policy();
         self.address_cache
             .elements_by_name_with(name, additional_records, |nodes| {
