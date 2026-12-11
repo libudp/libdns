@@ -22,7 +22,7 @@ use crate::entities::record_type::RecordType;
 use crate::entities::response_code::ResponseCode;
 use crate::errors::context_error::ContextError;
 use crate::errors::unknown_host_error::{UnknownHostError, create_error_response, has_cause};
-use crate::hooks::work::{Chain, Work, WorkTask};
+use crate::hooks::work::{Work, WorkTask, listeners_raw};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::Channel;
 use crate::requests::requester::Requester;
@@ -397,7 +397,7 @@ impl Lookup {
         question: &mut Question,
         server: SocketAddr,
     ) -> Option<(WorkTask, io::Result<InteractionCallbackResponse>)> {
-        let chain: Chain = self.requester().listener_proxy().provide(question).into();
+        let chain = listeners_raw(self.requester().listener_proxy().provide(question));
         let mut work = WorkTask::new(Arc::clone(&chain));
         work.write(question);
         if let Some(records) = work.take_reply() {
