@@ -29,7 +29,7 @@ pub(crate) struct ReadWriteLockCache<E> {
     state: RwLock<State<E>>,
     is_replace: fn(&E) -> bool,
     equals: fn(&E, &E) -> bool,
-    comparator: Option<Box<Comparator<E>>>,
+    comparator: Box<Comparator<E>>,
 }
 
 pub(crate) type Comparator<E> = dyn Fn(&E, &E) -> Ordering + Send + Sync;
@@ -55,7 +55,8 @@ impl<E: Clone> ReadWriteLockCache<E> {
             state,
             is_replace,
             equals,
-            comparator: None,
+            // Without a comparator the elements keep the order they were added in, the sort is stable.
+            comparator: Box::new(|_, _| Ordering::Equal),
         }
     }
 
@@ -63,7 +64,7 @@ impl<E: Clone> ReadWriteLockCache<E> {
         mut self,
         comparator: impl Fn(&E, &E) -> Ordering + Send + Sync + 'static,
     ) -> Self {
-        self.comparator = Some(Box::new(comparator));
+        self.comparator = Box::new(comparator);
         self
     }
 
@@ -118,7 +119,7 @@ impl<E: Clone> ReadWriteLockCache<E> {
             }
         }
 
-        let comparator = self.comparator.as_deref();
+        let comparator = &*self.comparator;
         let expires = match state.names.get_mut(name) {
             Some(entries) => {
                 entries.add(
@@ -209,7 +210,7 @@ impl<E: Clone> Entries<E> {
         expires: Instant,
         is_replace: fn(&E) -> bool,
         equals: fn(&E, &E) -> bool,
-        comparator: Option<&Comparator<E>>,
+        comparator: &Comparator<E>,
     ) {
         if self.authoritative && !authoritative {
             return;
@@ -234,9 +235,7 @@ impl<E: Clone> Entries<E> {
         } else {
             list.push(element);
         }
-        if let Some(comparator) = comparator {
-            list.sort_by(comparator);
-        }
+        list.sort_by(comparator);
         self.list = list;
         self.expires = self.expires.min(expires);
     }
