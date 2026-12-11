@@ -47,7 +47,7 @@ struct OriginInfo {
 }
 
 pub(crate) struct ConnectionManager {
-    connections: Mutex<HashMap<SocketAddr, Arc<Mutex<Connection>>>>,
+    connections: Mutex<Connections>,
     origins: Mutex<HashMap<Origin, OriginInfo>>,
     /// The local address picked for every server, with the time it was picked.
     local_addresses: Mutex<HashMap<SocketAddr, (IpAddr, Instant)>>,
@@ -64,25 +64,25 @@ impl ConnectionManager {
 
     pub(crate) fn enqueue(&self, request: Arc<Request>, address: SocketAddr) -> Option<u16> {
         let connection = self.connection(address);
-        let mut connection = lock(&connection);
+        let mut requests = lock(&connection.requests);
         // None means that every id is in use. In this case return early and not store the request in the map.
-        if connection.requests.len() >= CAPACITY {
+        if requests.len() >= CAPACITY {
             return None;
         }
         // Every id is equally likely, RFC 5452, section 9.2.
         let id = loop {
             let id = rand::random::<u16>();
-            if !connection.requests.contains_key(&id) {
+            if !requests.contains_key(&id) {
                 break id;
             }
         };
-        connection.requests.insert(id, request);
+        requests.insert(id, request);
         Some(id)
     }
 
     pub(crate) fn request(&self, address: SocketAddr, id: u16) -> Option<Arc<Request>> {
         let connection = lock(&self.connections).get(&canonical(address))?.clone();
-        lock(&connection).requests.get(&id).cloned()
+        lock(&connection.requests).get(&id).cloned()
     }
 
     pub(crate) fn remove_request(
@@ -96,15 +96,14 @@ impl ConnectionManager {
             return false;
         }
         let connection = found.unwrap();
-        let mut connection = lock(&connection);
-        let is_current = connection
-            .requests
+        let mut requests = lock(&connection.requests);
+        let is_current = requests
             .get(&id)
             .is_some_and(|current| Arc::ptr_eq(current, request));
         if !is_current {
             return false;
         }
-        connection.requests.remove(&id);
+        requests.remove(&id);
         true
     }
 
@@ -184,14 +183,14 @@ impl ConnectionManager {
             .extension_refused = true;
     }
 
-    fn connection(&self, address: SocketAddr) -> Arc<Mutex<Connection>> {
+    fn connection(&self, address: SocketAddr) -> Arc<Connection> {
         let address = canonical(address);
         let mut connections = lock(&self.connections);
         if let Some(connection) = connections.get(&address) {
             return connection.clone();
         }
 
-        let connection = Arc::new(Mutex::new(Connection::new()));
+        let connection = Arc::new(Connection::new());
         connections.insert(address, connection.clone());
         // Also add the mapping for the IPv4-compatible IPv6 address, or for the IPv4 address if this IPv6
         // address is compatible.
@@ -204,14 +203,18 @@ impl ConnectionManager {
     }
 }
 
+type Connections = HashMap<SocketAddr, Arc<Connection>>;
+
+type Requests = HashMap<u16, Arc<Request>>;
+
 struct Connection {
-    requests: HashMap<u16, Arc<Request>>,
+    requests: Mutex<Requests>,
 }
 
 impl Connection {
     fn new() -> Self {
         Self {
-            requests: HashMap::new(),
+            requests: Mutex::new(HashMap::new()),
         }
     }
 }
