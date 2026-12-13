@@ -28,16 +28,11 @@ const MAX_TTL: u32 = i32::MAX as u32;
 /// [`Message`]: crate::entities::Message
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
-    /// The name this record belongs to.
-    pub name: String,
-    /// The type of this record.
-    pub rrtype: RecordType,
-    /// The class of this record.
-    pub rrclass: ClassCode,
-    /// The time, in seconds, this record may be cached.
-    pub ttl: u32,
-    /// The data of this record.
-    pub rdata: RData,
+    pub(crate) name: String,
+    pub(crate) rrtype: RecordType,
+    pub(crate) rrclass: ClassCode,
+    pub(crate) ttl: u32,
+    pub(crate) rdata: RData,
 }
 
 /// The data of a [`Record`].
@@ -112,10 +107,8 @@ pub enum RData {
 /// An option of the OPT record, as defined in RFC 6891.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Extension {
-    /// The code of this option.
-    pub code: u16,
-    /// The data of this option.
-    pub data: Bytes,
+    pub(crate) code: u16,
+    pub(crate) data: Bytes,
 }
 
 /// An OPT record keeps the extended response code, the version and the flags in its TTL, RFC 6891, section 6.1.3.
@@ -127,6 +120,36 @@ impl Extension {
     pub const CLIENT_SUBNET: u16 = 8;
     /// The code of the cookie option, RFC 7873.
     pub const COOKIE: u16 = 10;
+
+    /// Creates an option with the provided code and data.
+    pub fn new(code: u16, data: impl Into<Bytes>) -> Self {
+        Self {
+            code,
+            data: data.into(),
+        }
+    }
+
+    /// The code of this option.
+    pub fn code(&self) -> u16 {
+        self.code
+    }
+
+    /// The data of this option.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Sets the code of this option.
+    pub fn set_code(&mut self, code: u16) -> &mut Self {
+        self.code = code;
+        self
+    }
+
+    /// Sets the data of this option.
+    pub fn set_data(&mut self, data: impl Into<Bytes>) -> &mut Self {
+        self.data = data.into();
+        self
+    }
 
     /// Creates the cookie option with the provided cookie.
     pub fn cookie(cookie: impl Into<Bytes>) -> Self {
@@ -179,6 +202,78 @@ impl Extension {
 impl Record {
     /// The DNSSEC OK flag of an OPT record, RFC 3225.
     pub const DNSSEC_OK: u16 = 0x8000;
+
+    /// Creates a record with the provided name, type, class, time to live and data.
+    pub fn new(
+        name: impl Into<String>,
+        record_type: RecordType,
+        class_code: ClassCode,
+        ttl: u32,
+        data: RData,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            rrtype: record_type,
+            rrclass: class_code,
+            ttl,
+            rdata: data,
+        }
+    }
+
+    /// The name this record belongs to.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The type of this record.
+    pub fn record_type(&self) -> RecordType {
+        self.rrtype
+    }
+
+    /// The class of this record.
+    pub fn class_code(&self) -> ClassCode {
+        self.rrclass
+    }
+
+    /// The time, in seconds, this record may be cached.
+    pub fn ttl(&self) -> u32 {
+        self.ttl
+    }
+
+    /// The data of this record.
+    pub fn data(&self) -> &RData {
+        &self.rdata
+    }
+
+    /// Sets the name this record belongs to.
+    pub fn set_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Sets the type of this record.
+    pub fn set_record_type(&mut self, record_type: RecordType) -> &mut Self {
+        self.rrtype = record_type;
+        self
+    }
+
+    /// Sets the class of this record.
+    pub fn set_class_code(&mut self, class_code: ClassCode) -> &mut Self {
+        self.rrclass = class_code;
+        self
+    }
+
+    /// Sets the time, in seconds, this record may be cached.
+    pub fn set_ttl(&mut self, ttl: u32) -> &mut Self {
+        self.ttl = ttl;
+        self
+    }
+
+    /// Sets the data of this record.
+    pub fn set_data(&mut self, data: RData) -> &mut Self {
+        self.rdata = data;
+        self
+    }
 
     /// Creates an A or AAAA record for the provided address.
     pub fn from_address(name: &str, address: IpAddr) -> Self {

@@ -30,7 +30,7 @@ impl ConnectionListener for MessageLoggerExample {
     // "write" and auto-completing it!
     fn write(&self, work: &mut dyn Work, question: &mut Question) {
         // The name is the host that is looked up, and the type is the record that is asked for, such as A or AAAA
-        println!("[query] {} {:?}", question.name, question.rrtype);
+        println!("[query] {} {:?}", question.name(), question.record_type());
         // Every method has to pass the event on to the next listener, otherwise the query is never sent
         work.write(question);
     }
