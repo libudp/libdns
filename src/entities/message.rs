@@ -42,15 +42,54 @@ const EXTENDED_RESPONSE_CODE_SHIFT: u16 = 4;
 /// The question of a [`Message`]: the name, the type and the class that are asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
-    /// The name that is asked for.
-    pub name: String,
-    /// The type that is asked for.
-    pub rrtype: RecordType,
-    /// The class that is asked for.
-    pub rrclass: ClassCode,
+    pub(crate) name: String,
+    pub(crate) rrtype: RecordType,
+    pub(crate) rrclass: ClassCode,
 }
 
 impl Question {
+    /// Creates a question for the provided name, type and class.
+    pub fn new(name: impl Into<String>, record_type: RecordType, class_code: ClassCode) -> Self {
+        Self {
+            name: name.into(),
+            rrtype: record_type,
+            rrclass: class_code,
+        }
+    }
+
+    /// The name that is asked for.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The type that is asked for.
+    pub fn record_type(&self) -> RecordType {
+        self.rrtype
+    }
+
+    /// The class that is asked for.
+    pub fn class_code(&self) -> ClassCode {
+        self.rrclass
+    }
+
+    /// Sets the name that is asked for.
+    pub fn set_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Sets the type that is asked for.
+    pub fn set_record_type(&mut self, record_type: RecordType) -> &mut Self {
+        self.rrtype = record_type;
+        self
+    }
+
+    /// Sets the class that is asked for.
+    pub fn set_class_code(&mut self, class_code: ClassCode) -> &mut Self {
+        self.rrclass = class_code;
+        self
+    }
+
     fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
         Ok(Self {
             name: name::decode(reader)?,
@@ -70,37 +109,177 @@ impl Question {
 /// A DNS message, as defined in RFC 1035.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Message {
-    /// The 16-bit identifier of the query. The response has the same identifier.
-    pub xid: u16,
-    /// Whether this message is a response (QR).
-    pub response: bool,
-    /// The kind of query in this message (OPCODE).
-    pub opcode: u8,
-    /// Whether the name server that responded is an authority for the name of the question (AA).
-    pub authoritative: bool,
-    /// Whether this message was truncated (TC).
-    pub truncated: bool,
-    /// Whether recursion is desired (RD).
-    pub deep_lookup: bool,
-    /// Whether recursion is available (RA).
-    pub deep_lookup_available: bool,
-    /// Whether the name server has verified the data of the response (AD), RFC 4035.
-    pub authentic_data: bool,
-    /// Whether the name server should not verify the data (CD), RFC 4035.
-    pub checking_disabled: bool,
-    /// The response code (RCODE), with the upper bits of the OPT record.
-    pub rcode: ResponseCode,
-    /// The question section.
-    pub questions: Vec<Question>,
-    /// The answer section.
-    pub answers: Vec<Record>,
-    /// The authority section.
-    pub authority: Vec<Record>,
-    /// The additional section.
-    pub additional: Vec<Record>,
+    pub(crate) xid: u16,
+    pub(crate) response: bool,
+    pub(crate) opcode: u8,
+    pub(crate) authoritative: bool,
+    pub(crate) truncated: bool,
+    pub(crate) deep_lookup: bool,
+    pub(crate) deep_lookup_available: bool,
+    pub(crate) authentic_data: bool,
+    pub(crate) checking_disabled: bool,
+    pub(crate) rcode: ResponseCode,
+    pub(crate) questions: Vec<Question>,
+    pub(crate) answers: Vec<Record>,
+    pub(crate) authority: Vec<Record>,
+    pub(crate) additional: Vec<Record>,
 }
 
 impl Message {
+    /// The 16-bit identifier of the query. The response has the same identifier.
+    pub fn xid(&self) -> u16 {
+        self.xid
+    }
+
+    /// Whether this message is a response (QR).
+    pub fn is_response(&self) -> bool {
+        self.response
+    }
+
+    /// The kind of query in this message (OPCODE).
+    pub fn opcode(&self) -> u8 {
+        self.opcode
+    }
+
+    /// Whether the name server that responded is an authority for the name of the question (AA).
+    pub fn is_authoritative(&self) -> bool {
+        self.authoritative
+    }
+
+    /// Whether this message was truncated (TC).
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Whether recursion is desired (RD).
+    pub fn is_deep_lookup(&self) -> bool {
+        self.deep_lookup
+    }
+
+    /// Whether recursion is available (RA).
+    pub fn is_deep_lookup_available(&self) -> bool {
+        self.deep_lookup_available
+    }
+
+    /// Whether the name server has verified the data of the response (AD), RFC 4035.
+    pub fn is_authentic_data(&self) -> bool {
+        self.authentic_data
+    }
+
+    /// Whether the name server should not verify the data (CD), RFC 4035.
+    pub fn is_checking_disabled(&self) -> bool {
+        self.checking_disabled
+    }
+
+    /// The response code (RCODE), with the upper bits of the OPT record.
+    pub fn rcode(&self) -> ResponseCode {
+        self.rcode
+    }
+
+    /// The question section.
+    pub fn questions(&self) -> &[Question] {
+        &self.questions
+    }
+
+    /// The answer section.
+    pub fn answers(&self) -> &[Record] {
+        &self.answers
+    }
+
+    /// The authority section.
+    pub fn authority(&self) -> &[Record] {
+        &self.authority
+    }
+
+    /// The additional section.
+    pub fn additional(&self) -> &[Record] {
+        &self.additional
+    }
+
+    /// Sets the 16-bit identifier of the query.
+    pub fn set_xid(&mut self, xid: u16) -> &mut Self {
+        self.xid = xid;
+        self
+    }
+
+    /// Sets whether this message is a response (QR).
+    pub fn set_response(&mut self, response: bool) -> &mut Self {
+        self.response = response;
+        self
+    }
+
+    /// Sets the kind of query in this message (OPCODE).
+    pub fn set_opcode(&mut self, opcode: u8) -> &mut Self {
+        self.opcode = opcode;
+        self
+    }
+
+    /// Sets whether the name server that responded is an authority for the name of the question (AA).
+    pub fn set_authoritative(&mut self, authoritative: bool) -> &mut Self {
+        self.authoritative = authoritative;
+        self
+    }
+
+    /// Sets whether this message was truncated (TC).
+    pub fn set_truncated(&mut self, truncated: bool) -> &mut Self {
+        self.truncated = truncated;
+        self
+    }
+
+    /// Sets whether recursion is desired (RD).
+    pub fn set_deep_lookup(&mut self, deep_lookup: bool) -> &mut Self {
+        self.deep_lookup = deep_lookup;
+        self
+    }
+
+    /// Sets whether recursion is available (RA).
+    pub fn set_deep_lookup_available(&mut self, deep_lookup_available: bool) -> &mut Self {
+        self.deep_lookup_available = deep_lookup_available;
+        self
+    }
+
+    /// Sets whether the name server has verified the data of the response (AD), RFC 4035.
+    pub fn set_authentic_data(&mut self, authentic_data: bool) -> &mut Self {
+        self.authentic_data = authentic_data;
+        self
+    }
+
+    /// Sets whether the name server should not verify the data (CD), RFC 4035.
+    pub fn set_checking_disabled(&mut self, checking_disabled: bool) -> &mut Self {
+        self.checking_disabled = checking_disabled;
+        self
+    }
+
+    /// Sets the response code (RCODE).
+    pub fn set_rcode(&mut self, rcode: ResponseCode) -> &mut Self {
+        self.rcode = rcode;
+        self
+    }
+
+    /// Sets the question section.
+    pub fn set_questions(&mut self, questions: Vec<Question>) -> &mut Self {
+        self.questions = questions;
+        self
+    }
+
+    /// Sets the answer section.
+    pub fn set_answers(&mut self, answers: Vec<Record>) -> &mut Self {
+        self.answers = answers;
+        self
+    }
+
+    /// Sets the authority section.
+    pub fn set_authority(&mut self, authority: Vec<Record>) -> &mut Self {
+        self.authority = authority;
+        self
+    }
+
+    /// Sets the additional section.
+    pub fn set_additional(&mut self, additional: Vec<Record>) -> &mut Self {
+        self.additional = additional;
+        self
+    }
+
     /// The cookie of the OPT record of this message, RFC 7873.
     pub fn cookie(&self) -> Option<&[u8]> {
         self.cookie_data().map(|data| &data[..])
@@ -120,7 +299,7 @@ impl Message {
     ///
     /// The counts of the header must match the records of each section, RFC 1035, section 4.1.1. The records that
     /// are missing or not complete are left out of a `datagram`, which is then flagged as
-    /// [`truncated`](Self::truncated).
+    /// [`truncated`](Self::is_truncated).
     ///
     /// # Errors
     ///

@@ -84,7 +84,7 @@ struct MessageLoggerExample;
 impl ConnectionListener for MessageLoggerExample {
     // Gets called before a query is sent
     fn write(&self, work: &mut dyn Work, question: &mut Question) {
-        println!("[query] {} {:?}", question.name, question.rrtype);
+        println!("[query] {} {:?}", question.name(), question.record_type());
         // Every method has to pass the event on to the next listener
         work.write(question);
     }

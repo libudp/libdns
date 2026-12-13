@@ -51,11 +51,7 @@ fn builder(origin: &str) -> DefaultOriginManagerBuilder {
 }
 
 fn question(name: &str, rrtype: RecordType) -> Question {
-    Question {
-        name: name.to_owned(),
-        rrtype,
-        rrclass: ClassCode::In,
-    }
+    Question::new(name, rrtype, ClassCode::In)
 }
 
 fn finish(manager: OriginManager) {
@@ -149,7 +145,7 @@ fn mail_servers() {
     assert!(
         records
             .iter()
-            .any(|record| matches!(&record.rdata, RData::Mx { exchange, .. } if exchange.ends_with("google.com.")))
+            .any(|record| matches!(record.data(), RData::Mx { exchange, .. } if exchange.ends_with("google.com.")))
     );
     finish(manager);
 }

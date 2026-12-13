@@ -103,22 +103,16 @@ fn read_query(bytes: &[u8]) -> Message {
 }
 
 fn response(query: &Message) -> Message {
-    Message {
-        xid: query.xid,
-        response: true,
-        questions: query.questions.clone(),
-        ..Message::default()
-    }
+    let mut message = Message::default();
+    message
+        .set_xid(query.xid())
+        .set_response(true)
+        .set_questions(query.questions().to_vec());
+    message
 }
 
 fn record(name: &str, rdata: RData, rrtype: RecordType) -> Record {
-    Record {
-        name: name.to_owned(),
-        rrtype,
-        rrclass: ClassCode::In,
-        ttl: 60,
-        rdata,
-    }
+    Record::new(name, rrtype, ClassCode::In, 60, rdata)
 }
 
 fn a(name: &str, address: Ipv4Addr) -> Record {
@@ -130,13 +124,15 @@ fn answer(
 ) -> impl Fn(&Message, bool) -> Option<Message> {
     move |query, _| {
         let mut message = response(query);
-        let question = &query.questions[0];
-        if question.rrtype == RecordType::A {
-            for (name, address) in table {
-                if question.name.eq_ignore_ascii_case(name) {
-                    message.answers.push(a(name, *address));
-                }
-            }
+        let question = &query.questions()[0];
+        if question.record_type() == RecordType::A {
+            message.set_answers(
+                table
+                    .iter()
+                    .filter(|(name, _)| question.name().eq_ignore_ascii_case(name))
+                    .map(|(name, address)| a(name, *address))
+                    .collect(),
+            );
         }
         Some(message)
     }
@@ -161,11 +157,7 @@ fn ip(address: &str) -> IpAddr {
 const EXAMPLE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
 
 fn question(name: &str, rrtype: RecordType) -> Question {
-    Question {
-        name: name.to_owned(),
-        rrtype,
-        rrclass: ClassCode::In,
-    }
+    Question::new(name, rrtype, ClassCode::In)
 }
 
 #[test]
@@ -242,9 +234,10 @@ fn known_hosts() -> io::Result<()> {
 fn missing_host() {
     let server = Server::start(false, |query, _| {
         let mut message = response(query);
-        message.rcode = ResponseCode::Nxdomain;
-        message.authoritative = true;
-        message.authority = vec![record(
+        message
+            .set_rcode(ResponseCode::Nxdomain)
+            .set_authoritative(true);
+        message.set_authority(vec![record(
             "example.com.",
             RData::Soa {
                 mname: "ns.example.com.".to_owned(),
@@ -256,7 +249,7 @@ fn missing_host() {
                 min: 30,
             },
             RecordType::Soa,
-        )];
+        )]);
         Some(message)
     });
     let manager = builder(&server)
@@ -312,7 +305,7 @@ fn records() {
     let answer = mx.clone();
     let server = Server::start(false, move |query, _| {
         let mut message = response(query);
-        message.answers = vec![answer.clone()];
+        message.set_answers(vec![answer.clone()]);
         Some(message)
     });
     let manager = builder(&server).build().unwrap();
@@ -338,8 +331,8 @@ fn plain_query() -> io::Result<()> {
         .request(server.address, &question("example.com.", RecordType::A))
         .complete()?;
 
-    assert_eq!(received.message().answers.len(), 1);
-    assert_eq!(from_server.message().answers.len(), 1);
+    assert_eq!(received.message().answers().len(), 1);
+    assert_eq!(from_server.message().answers().len(), 1);
     assert_eq!(
         received.remote_address().map(|address| address.port()),
         Some(server.address.port())
@@ -402,9 +395,9 @@ fn tcp_after_truncation() {
     let server = Server::start(true, |query, tcp| {
         let mut message = response(query);
         if tcp {
-            message.answers = vec![a("example.com.", EXAMPLE)];
+            message.set_answers(vec![a("example.com.", EXAMPLE)]);
         } else {
-            message.truncated = true;
+            message.set_truncated(true);
         }
         Some(message)
     });
@@ -422,7 +415,7 @@ fn tcp_after_truncation() {
 fn tcp_off() {
     let server = Server::start(true, |query, _| {
         let mut message = response(query);
-        message.truncated = true;
+        message.set_truncated(true);
         Some(message)
     });
     let manager = builder(&server)
@@ -441,7 +434,7 @@ fn merging() {
     let server = Server::start(false, |query, _| {
         thread::sleep(Duration::from_millis(300));
         let mut message = response(query);
-        message.answers = vec![a("example.com.", EXAMPLE)];
+        message.set_answers(vec![a("example.com.", EXAMPLE)]);
         Some(message)
     });
     let manager = Arc::new(builder(&server).set_merge_limit(8).build().unwrap());
@@ -458,7 +451,7 @@ fn merging() {
         })
         .collect();
     for handle in handles {
-        assert_eq!(handle.join().unwrap().message().answers.len(), 1);
+        assert_eq!(handle.join().unwrap().message().answers().len(), 1);
     }
 
     assert!(
