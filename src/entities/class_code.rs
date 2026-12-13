@@ -20,43 +20,62 @@ use std::fmt;
 ///
 /// [`Record`]: crate::entities::Record
 /// [`Question`]: crate::entities::Question
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct ClassCode(u16);
+#[repr(u16)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ClassCode {
+    /// The Internet class, RFC 1035.
+    In = 1,
+    /// The CSNET class, RFC 1035.
+    Csnet = 2,
+    /// The CHAOS class, RFC 1035.
+    Chaos = 3,
+    /// The Hesiod class, RFC 1035.
+    Hesiod = 4,
+    /// The `NONE` class, RFC 2136.
+    None = 254,
+    /// Any class, RFC 1035.
+    Any = 255,
+    /// A class that has no variant here.
+    Unknown(u16),
+}
 
 impl ClassCode {
     /// The [`ClassCode`] for the provided code.
     pub const fn from_code(code: u16) -> Self {
-        Self(code)
+        match code {
+            1 => Self::In,
+            2 => Self::Csnet,
+            3 => Self::Chaos,
+            4 => Self::Hesiod,
+            254 => Self::None,
+            255 => Self::Any,
+            _ => Self::Unknown(code),
+        }
     }
 
     /// The integer code of this class.
     pub const fn code(self) -> u16 {
-        self.0
+        match self {
+            Self::In => 1,
+            Self::Csnet => 2,
+            Self::Chaos => 3,
+            Self::Hesiod => 4,
+            Self::None => 254,
+            Self::Any => 255,
+            Self::Unknown(code) => code,
+        }
     }
-
-    /// The Internet class, RFC 1035.
-    pub const IN: Self = Self(1);
-    /// The CSNET class, RFC 1035.
-    pub const CSNET: Self = Self(2);
-    /// The CHAOS class, RFC 1035.
-    pub const CHAOS: Self = Self(3);
-    /// The Hesiod class, RFC 1035.
-    pub const HESIOD: Self = Self(4);
-    /// The `NONE` class, RFC 2136.
-    pub const NONE: Self = Self(254);
-    /// Any class, RFC 1035.
-    pub const ANY: Self = Self(255);
 
     /// The name of this class, or `None` if this code has no name here.
     pub const fn name(self) -> Option<&'static str> {
         match self {
-            Self::IN => Some("IN"),
-            Self::CSNET => Some("CSNET"),
-            Self::CHAOS => Some("CHAOS"),
-            Self::HESIOD => Some("HESIOD"),
-            Self::NONE => Some("NONE"),
-            Self::ANY => Some("ANY"),
-            _ => None,
+            Self::In => Some("IN"),
+            Self::Csnet => Some("CSNET"),
+            Self::Chaos => Some("CHAOS"),
+            Self::Hesiod => Some("HESIOD"),
+            Self::None => Some("NONE"),
+            Self::Any => Some("ANY"),
+            Self::Unknown(_) => None,
         }
     }
 }
@@ -65,7 +84,7 @@ impl fmt::Display for ClassCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.name() {
             Some(name) => f.write_str(name),
-            None => write!(f, "CLASS{}", self.0),
+            None => write!(f, "CLASS{}", self.code()),
         }
     }
 }
@@ -73,5 +92,17 @@ impl fmt::Display for ClassCode {
 impl fmt::Debug for ClassCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code() {
+        for code in 0..=u16::MAX {
+            assert_eq!(ClassCode::from_code(code).code(), code);
+        }
     }
 }

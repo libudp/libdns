@@ -308,7 +308,7 @@ mod tests {
     fn record() -> Record {
         Record {
             name: ".".into(),
-            rrtype: RecordType::OPT,
+            rrtype: RecordType::Opt,
             rrclass: ClassCode::from_code(512),
             ttl: 0,
             rdata: RData::Unknown(Bytes::new()),

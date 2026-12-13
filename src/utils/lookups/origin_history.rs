@@ -250,8 +250,8 @@ mod tests {
         let rdata = RData::Ns(target.to_owned());
         Record {
             name: zone.to_owned(),
-            rrtype: RecordType::NS,
-            rrclass: ClassCode::IN,
+            rrtype: RecordType::Ns,
+            rrclass: ClassCode::In,
             ttl: 60,
             rdata,
         }
@@ -262,7 +262,7 @@ mod tests {
         Record {
             name: name.to_owned(),
             rrtype: RecordType::A,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
             ttl,
             rdata,
         }

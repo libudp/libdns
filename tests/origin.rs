@@ -115,7 +115,7 @@ fn record(name: &str, rdata: RData, rrtype: RecordType) -> Record {
     Record {
         name: name.to_owned(),
         rrtype,
-        rrclass: ClassCode::IN,
+        rrclass: ClassCode::In,
         ttl: 60,
         rdata,
     }
@@ -164,7 +164,7 @@ fn question(name: &str, rrtype: RecordType) -> Question {
     Question {
         name: name.to_owned(),
         rrtype,
-        rrclass: ClassCode::IN,
+        rrclass: ClassCode::In,
     }
 }
 
@@ -242,7 +242,7 @@ fn known_hosts() -> io::Result<()> {
 fn missing_host() {
     let server = Server::start(false, |query, _| {
         let mut message = response(query);
-        message.rcode = ResponseCode::NXDOMAIN;
+        message.rcode = ResponseCode::Nxdomain;
         message.authoritative = true;
         message.authority = vec![record(
             "example.com.",
@@ -255,7 +255,7 @@ fn missing_host() {
                 expire: 1,
                 min: 30,
             },
-            RecordType::SOA,
+            RecordType::Soa,
         )];
         Some(message)
     });
@@ -307,7 +307,7 @@ fn records() {
             preference: 10,
             exchange: "mail.example.com.".to_owned(),
         },
-        RecordType::MX,
+        RecordType::Mx,
     );
     let answer = mx.clone();
     let server = Server::start(false, move |query, _| {
@@ -318,7 +318,7 @@ fn records() {
     let manager = builder(&server).build().unwrap();
 
     let records = manager
-        .retrieve_records(&question("example.com", RecordType::MX))
+        .retrieve_records(&question("example.com", RecordType::Mx))
         .complete()
         .unwrap();
 

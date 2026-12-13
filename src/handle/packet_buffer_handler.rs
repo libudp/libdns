@@ -112,7 +112,7 @@ mod tests {
             questions: vec![Question {
                 name: "example.com.".to_owned(),
                 rrtype: RecordType::A,
-                rrclass: ClassCode::IN,
+                rrclass: ClassCode::In,
             }],
             ..Message::default()
         }
@@ -155,8 +155,8 @@ mod tests {
             let mut too_big = message(1);
             too_big.answers = vec![Record {
                 name: "example.com.".to_owned(),
-                rrtype: RecordType::TXT,
-                rrclass: ClassCode::IN,
+                rrtype: RecordType::Txt,
+                rrclass: ClassCode::In,
                 ttl: 0,
                 rdata: RData::Txt(vec![bytes::Bytes::from(vec![0; 255]); 260]),
             }];

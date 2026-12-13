@@ -194,7 +194,7 @@ impl Requester {
     fn records(&self, question: &Question) -> Vec<Record> {
         // Respect /etc/hosts as well if the record type is A or AAAA.
         let ipv4 = question.rrtype == RecordType::A;
-        if !ipv4 && question.rrtype != RecordType::AAAA {
+        if !ipv4 && question.rrtype != RecordType::Aaaa {
             return Vec::new();
         }
         // The type of the question decides the address family, not the lookup policy.
@@ -213,7 +213,7 @@ impl Requester {
             records.push(Record {
                 name: question.name.clone(),
                 rrtype: question.rrtype,
-                rrclass: ClassCode::IN,
+                rrclass: ClassCode::In,
                 ttl: ELEMENT_TTL,
                 rdata,
             });

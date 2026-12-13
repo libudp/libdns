@@ -658,7 +658,7 @@ mod tests {
                 vec![Record {
                     name: query.questions[0].name.clone(),
                     rrtype: RecordType::A,
-                    rrclass: ClassCode::IN,
+                    rrclass: ClassCode::In,
                     ttl: 60,
                     rdata: RData::A(ADDRESS),
                 }]
@@ -756,7 +756,7 @@ mod tests {
         let question = Question {
             name: "example.com.".to_owned(),
             rrtype: RecordType::A,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
         };
         let request = Request::new(
             client.clone(),

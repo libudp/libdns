@@ -213,7 +213,7 @@ impl Request {
         // We may want to remove this in the future and let the user just specify the opt record in the query.
         let has_opt = additional_records
             .iter()
-            .any(|record| record.rrtype == RecordType::OPT);
+            .any(|record| record.rrtype == RecordType::Opt);
         (size > 0 && !has_opt).then_some(size)
     }
 
@@ -267,7 +267,7 @@ impl Request {
         }
         // A server that does not understand the OPT record is asked without it, RFC 6891, section 7.
         let unsupported = received_over == Transport::Udp
-            && matches!(message.rcode, ResponseCode::FORMERR | ResponseCode::NOTIMP)
+            && matches!(message.rcode, ResponseCode::Formerr | ResponseCode::Notimp)
             && message.opt().is_none();
         if self.payload_size.is_some() && unsupported {
             debug!(
@@ -276,7 +276,7 @@ impl Request {
             );
             self.client.manager().refuse_extension(&self.origin);
             self.retry();
-        } else if self.cookie.is_some() && message.rcode == ResponseCode::BADCOOKIE {
+        } else if self.cookie.is_some() && message.rcode == ResponseCode::Badcookie {
             self.on_cookie_refused(received_over);
         } else {
             self.result.complete(response);
@@ -293,7 +293,7 @@ impl Request {
         let mut options = message
             .additional
             .iter()
-            .filter(|record| record.rrtype == RecordType::OPT);
+            .filter(|record| record.rrtype == RecordType::Opt);
         let invalid_opt =
             options.next().is_some_and(|opt| !is_root(&opt.name)) || options.next().is_some();
         if questions.len() != 1 {
@@ -751,7 +751,7 @@ pub(crate) mod tests {
         Question {
             name: name.to_owned(),
             rrtype: RecordType::A,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
         }
     }
 
@@ -873,7 +873,7 @@ pub(crate) mod tests {
             let record = Record {
                 name: "example.com.".to_owned(),
                 rrtype: RecordType::A,
-                rrclass: ClassCode::IN,
+                rrclass: ClassCode::In,
                 ttl: 1,
                 rdata: crate::entities::RData::A("192.0.2.5".parse().unwrap()),
             };
@@ -978,7 +978,7 @@ pub(crate) mod tests {
             assert!(!request.is_done());
 
             let mut other_type = response(id, "example.com.", None).into_message();
-            other_type.questions[0].rrtype = RecordType::AAAA;
+            other_type.questions[0].rrtype = RecordType::Aaaa;
             request.handle_response(
                 InteractionCallbackResponse::new(other_type, server(), None),
                 Transport::Udp,
@@ -1063,7 +1063,7 @@ pub(crate) mod tests {
             let (request, id) = fixture.execute();
             let received = with_cookie(&fixture);
             let mut refusal = response(id, "example.com.", Some(received.clone())).into_message();
-            refusal.rcode = ResponseCode::BADCOOKIE;
+            refusal.rcode = ResponseCode::Badcookie;
             let refusal = InteractionCallbackResponse::new(refusal, server(), None);
 
             request.handle_response(refusal.clone(), Transport::Udp);
@@ -1103,7 +1103,7 @@ pub(crate) mod tests {
             let (request, id) = fixture.execute();
             let received = with_cookie(&fixture);
             let mut refusal = response(id, "example.com.", Some(received.clone())).into_message();
-            refusal.rcode = ResponseCode::BADCOOKIE;
+            refusal.rcode = ResponseCode::Badcookie;
             request.handle_response(
                 InteractionCallbackResponse::new(refusal, server(), None),
                 Transport::Udp,
@@ -1142,7 +1142,7 @@ pub(crate) mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
             let mut refusal = response(id, "example.com.", None).into_message();
-            refusal.rcode = ResponseCode::FORMERR;
+            refusal.rcode = ResponseCode::Formerr;
 
             request.handle_response(
                 InteractionCallbackResponse::new(refusal, server(), None),
@@ -1293,7 +1293,7 @@ pub(crate) mod tests {
             let refusal = |id| {
                 let mut refusal =
                     response(id, "example.com.", Some(with_cookie(&fixture))).into_message();
-                refusal.rcode = ResponseCode::BADCOOKIE;
+                refusal.rcode = ResponseCode::Badcookie;
                 InteractionCallbackResponse::new(refusal, server(), None)
             };
             request.handle_response(refusal(id), Transport::Udp);
