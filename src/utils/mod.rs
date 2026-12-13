@@ -18,6 +18,7 @@ pub(crate) mod address;
 pub(crate) mod buffer;
 pub(crate) mod cache;
 pub(crate) mod config;
+pub(crate) mod inet_socket_address;
 pub(crate) mod lock;
 pub(crate) mod lookups;
 pub(crate) mod misc_util;
