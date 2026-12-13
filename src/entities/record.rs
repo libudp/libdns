@@ -177,6 +177,9 @@ impl Extension {
 }
 
 impl Record {
+    /// The DNSSEC OK flag of an OPT record, RFC 3225.
+    pub const DNSSEC_OK: u16 = 0x8000;
+
     /// Creates an A or AAAA record for the provided address.
     pub fn from_address(name: &str, address: IpAddr) -> Self {
         let (rrtype, rdata) = match address {
@@ -221,8 +224,8 @@ impl Record {
         (self.ttl >> OPT_VERSION_SHIFT) as u8
     }
 
-    /// The EDNS flags, if this is an OPT record.
-    pub fn flags(&self) -> u16 {
+    /// The raw EDNS flags, if this is an OPT record, see [`DNSSEC_OK`](Self::DNSSEC_OK).
+    pub fn flags_raw(&self) -> u16 {
         self.ttl as u16
     }
 
