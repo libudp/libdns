@@ -15,7 +15,7 @@
  */
 
 use libudp::requests::sockactions::SocketAction;
-use libudp_dns::dns::{ClassCode, Question, RData, RecordType};
+use libudp_dns::entities::{ClassCode, Question, RData, RecordType};
 use libudp_dns::{
     DefaultElementProvider, DefaultOriginManagerBuilder, LookupConfig, LookupPolicy, OriginManager,
 };

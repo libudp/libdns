@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::message::Message;
+use crate::entities::Message;
 use crate::utils::buffer::{check, create_parsing_error};
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
@@ -103,10 +103,7 @@ impl PacketBufferHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::class_code::ClassCode;
-    use crate::entities::message::Question;
-    use crate::entities::record::{RData, Record};
-    use crate::entities::record_type::RecordType;
+    use crate::entities::{ClassCode, Question, RData, Record, RecordType};
 
     fn message(xid: u16) -> Message {
         Message {

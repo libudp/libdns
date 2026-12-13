@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::record::Record;
+use crate::entities::Record;
 use libudp::requests::sockactions::SocketAction;
 use libudp::utils::concurrent::{self, CompletableFuture};
 use std::future::Future;

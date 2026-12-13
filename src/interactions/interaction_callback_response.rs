@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::message::Message;
+use crate::entities::Message;
 use std::net::SocketAddr;
 
 /// The response to a query, with the addresses it was received on and sent from.

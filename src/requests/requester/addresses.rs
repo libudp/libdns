@@ -15,10 +15,7 @@
  */
 
 use super::Requester;
-use crate::entities::class_code::ClassCode;
-use crate::entities::message::Question;
-use crate::entities::record::{RData, Record};
-use crate::entities::record_type::RecordType;
+use crate::entities::{ClassCode, Question, RData, Record, RecordType};
 use crate::errors::unknown_host_error::UnknownHostError;
 use crate::requests::lookup_action::{AddressLookupAction, LookupAction, RecordLookupAction};
 use crate::utils::address::is_localhost;

@@ -17,7 +17,7 @@
 use bytes::BytesMut;
 use libudp::requests::sockactions::SocketAction;
 use libudp::utils::concurrent::ScheduledThreadPoolExecutor;
-use libudp_dns::dns::{ClassCode, Message, Question, RData, Record, RecordType, ResponseCode};
+use libudp_dns::entities::{ClassCode, Message, Question, RData, Record, RecordType, ResponseCode};
 use libudp_dns::{
     ConnectionListener, DefaultElementProvider, DefaultOriginManagerBuilder, LookupConfig,
     LookupPolicy, OriginManager, OriginOrder, SocketPolicy, Work,

@@ -14,9 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::inet_socket_address::InetSocketAddress;
-use crate::entities::message::Question;
-use crate::entities::record::Record;
+use crate::entities::{InetSocketAddress, Question, Record};
 use crate::hooks::element_provider::ElementProvider;
 use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::OriginProvider;
@@ -209,7 +207,7 @@ impl OriginManager {
     /// Attempts to retrieve an address based on the provided host name, `None` if the lookup failed or the address
     /// is [unsafe].
     ///
-    /// [unsafe]: crate::dns::is_unsafe
+    /// [unsafe]: crate::entities::is_unsafe
     pub fn retrieve_safe_by_name(&self, inet_host: &str) -> LookupAction<Option<IpAddr>> {
         let address = self.retrieve_by_name(inet_host).into_future();
         let safe = CompletableFuture::new();

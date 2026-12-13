@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::message::Message;
+use crate::entities::Message;
 use crate::handle::packet_buffer_handler::PacketBufferHandler;
 use crate::handle::socket_handler::SocketHandler;
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
@@ -630,10 +630,7 @@ impl ListenerAdapter<BytesMut, BytesMut> for TcpAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::class_code::ClassCode;
-    use crate::entities::message::Question;
-    use crate::entities::record::{RData, Record};
-    use crate::entities::record_type::RecordType;
+    use crate::entities::{ClassCode, Question, RData, Record, RecordType};
     use crate::hooks::work::empty;
     use libudp::utils::concurrent::CompletableFuture;
     use std::collections::HashSet;

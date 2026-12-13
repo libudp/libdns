@@ -14,8 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::inet_socket_address::InetSocketAddress;
-use crate::entities::message::Question;
+use crate::entities::{InetSocketAddress, Question};
 use crate::hooks::connection_listener::ConnectionListener;
 use crate::hooks::default_element_provider::DefaultElementProvider;
 use crate::hooks::element_provider::ElementProvider;

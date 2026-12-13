@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::response_code::ResponseCode;
+use crate::entities::ResponseCode;
 use std::error::Error;
 use std::fmt;
 use std::io;

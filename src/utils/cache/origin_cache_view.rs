@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::inet_socket_address::InetSocketAddress;
+use crate::entities::InetSocketAddress;
 use crate::utils::cache::read_write_lock_cache::{MAX_CACHE_TTL, ReadWriteLockCache, clamp};
 use crate::utils::name;
 use std::cmp::Ordering;
