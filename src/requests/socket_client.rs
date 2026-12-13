@@ -38,8 +38,8 @@ use libudp::hooks::{
 use libudp::requests::sockactions::SocketAction as DatagramSocketAction;
 use libudp::utils::concurrent::{ExecutorCompletionService, ScheduledThreadPoolExecutor};
 use libudp::{
-    DefaultSocketManagerBuilder as DatagramManagerBuilder, Message as Datagram,
-    SocketManager as DatagramManager,
+    DefaultSocketManagerBuilder as DatagramManagerBuilder, Manager, ManagerBase,
+    Message as Datagram, SocketManager as DatagramManager,
 };
 use log::{debug, warn};
 use std::collections::{HashMap, VecDeque};
@@ -456,7 +456,8 @@ impl DatagramListenerAdapter<Datagram, Datagram> for UdpAdapter {
         let Some(client) = self.client.get().and_then(Weak::upgrade) else {
             return Ok(());
         };
-        let local_address = channel.socket_manager().local_address();
+        let Manager::Socket(manager) = channel.manager();
+        let local_address = manager.local_address();
         run(&self.events, move || {
             let remote_address = message.address();
             SocketHandler::new(client).handle_datagram(
