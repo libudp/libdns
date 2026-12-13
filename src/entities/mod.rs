@@ -17,16 +17,15 @@
 //! The entities of a DNS message, and utilities for names and addresses.
 
 mod class_code;
-mod inet_socket_address;
 mod message;
 mod record;
 mod record_type;
 mod response_code;
 
 pub use crate::utils::address::{is_localhost, is_unsafe, to_arpa};
+pub use crate::utils::inet_socket_address::InetSocketAddress;
 pub use crate::utils::misc_util::{is_valid_hostname, to_ascii_hostname};
 pub use class_code::ClassCode;
-pub use inet_socket_address::InetSocketAddress;
 pub use message::{Message, Question};
 pub use record::{Extension, RData, Record};
 pub use record_type::RecordType;
