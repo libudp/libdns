@@ -14,9 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::inet_socket_address::InetSocketAddress;
-use crate::entities::message::Message;
-use crate::entities::record::{RData, Record};
+use crate::entities::{InetSocketAddress, Message, RData, Record};
 use crate::utils::cache::address_cache_view::AddressCacheView;
 use crate::utils::cache::origin_cache_view::OriginCacheView;
 use crate::utils::config::lookup_config::DNS_PORT;
@@ -242,8 +240,7 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::class_code::ClassCode;
-    use crate::entities::record_type::RecordType;
+    use crate::entities::{ClassCode, RecordType};
     use std::net::IpAddr;
     use std::time::Instant;
 

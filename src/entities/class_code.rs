@@ -18,8 +18,8 @@ use std::fmt;
 
 /// The class of a [`Record`] or a [`Question`], as defined in RFC 1035.
 ///
-/// [`Record`]: crate::dns::Record
-/// [`Question`]: crate::dns::Question
+/// [`Record`]: crate::entities::Record
+/// [`Question`]: crate::entities::Question
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct ClassCode(u16);
 

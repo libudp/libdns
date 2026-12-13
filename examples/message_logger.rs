@@ -15,7 +15,7 @@
  */
 
 use libudp::requests::sockactions::SocketAction;
-use libudp_dns::dns::{Question, ResponseCode};
+use libudp_dns::entities::{Question, ResponseCode};
 use libudp_dns::{ConnectionListener, DefaultOriginManagerBuilder, Work};
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -14,8 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::inet_socket_address::InetSocketAddress;
-use crate::entities::record_type::RecordType;
+use crate::entities::{InetSocketAddress, RecordType};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};

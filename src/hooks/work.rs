@@ -14,10 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::inet_socket_address::InetSocketAddress;
-use crate::entities::message::{Message, Question};
-use crate::entities::record::Record;
-use crate::entities::response_code::ResponseCode;
+use crate::entities::{InetSocketAddress, Message, Question, Record, ResponseCode};
 use crate::hooks::connection_listener::ConnectionListener;
 use std::io;
 use std::net::{IpAddr, SocketAddr};

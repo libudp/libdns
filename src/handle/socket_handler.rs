@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::message::Message;
+use crate::entities::Message;
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
 use crate::interactions::request::{Client, Transport};
 use log::{debug, warn};

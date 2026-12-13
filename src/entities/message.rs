@@ -14,10 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::class_code::ClassCode;
-use crate::entities::record::{Extension, RData, Record};
-use crate::entities::record_type::RecordType;
-use crate::entities::response_code::ResponseCode;
+use crate::entities::{ClassCode, Extension, RData, Record, RecordType, ResponseCode};
 use crate::utils::buffer::{Reader, check, create_parsing_error};
 use crate::utils::name;
 use bytes::{BufMut, Bytes, BytesMut};

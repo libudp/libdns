@@ -14,8 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::class_code::ClassCode;
-use crate::entities::record_type::RecordType;
+use crate::entities::{ClassCode, RecordType};
 use crate::utils::buffer::{Reader, check, create_parsing_error};
 use crate::utils::name::{self, ROOT};
 use bytes::{BufMut, Bytes, BytesMut};
@@ -26,7 +25,7 @@ const MAX_TTL: u32 = i32::MAX as u32;
 
 /// A resource record of a [`Message`], as defined in RFC 1035.
 ///
-/// [`Message`]: crate::dns::Message
+/// [`Message`]: crate::entities::Message
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// The name this record belongs to.

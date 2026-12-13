@@ -14,10 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::message::{Message, Question};
-use crate::entities::record::{Extension, Record};
-use crate::entities::record_type::RecordType;
-use crate::entities::response_code::ResponseCode;
+use crate::entities::{Extension, Message, Question, Record, RecordType, ResponseCode};
 use crate::errors::context_error::ContextError;
 use crate::hooks::work::{Chain, Work, WorkTask};
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
@@ -607,7 +604,7 @@ impl Request {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::entities::class_code::ClassCode;
+    use crate::entities::ClassCode;
     use crate::hooks::work::empty;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -878,7 +875,7 @@ pub(crate) mod tests {
                 rrtype: RecordType::A,
                 rrclass: ClassCode::IN,
                 ttl: 1,
-                rdata: crate::entities::record::RData::A("192.0.2.5".parse().unwrap()),
+                rdata: crate::entities::RData::A("192.0.2.5".parse().unwrap()),
             };
             fixture
                 .request("example.com.", vec![record.clone()])

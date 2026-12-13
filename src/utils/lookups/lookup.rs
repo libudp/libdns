@@ -14,12 +14,9 @@
  * limitations under the License.
  */
 
-use crate::entities::class_code::ClassCode;
-use crate::entities::inet_socket_address::InetSocketAddress;
-use crate::entities::message::{Message, Question};
-use crate::entities::record::Record;
-use crate::entities::record_type::RecordType;
-use crate::entities::response_code::ResponseCode;
+use crate::entities::{
+    ClassCode, InetSocketAddress, Message, Question, Record, RecordType, ResponseCode,
+};
 use crate::errors::context_error::ContextError;
 use crate::errors::unknown_host_error::{UnknownHostError, create_error_response, has_cause};
 use crate::hooks::work::{Work, WorkTask, listeners_raw};
@@ -830,7 +827,7 @@ fn answers_question(question: &Question, record: &Record) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::record::RData;
+    use crate::entities::RData;
     use crate::errors::unknown_host_error::has_cause;
     use crate::hooks::connection_listener::ConnectionListener;
     use crate::hooks::default_element_provider::DefaultElementProvider;

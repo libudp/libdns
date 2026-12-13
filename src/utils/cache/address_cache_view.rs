@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::record::Record;
+use crate::entities::Record;
 use crate::utils::cache::read_write_lock_cache::{MAX_CACHE_TTL, ReadWriteLockCache, clamp};
 use crate::utils::name;
 use std::net::IpAddr;
@@ -286,9 +286,7 @@ impl fmt::Debug for CacheNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::class_code::ClassCode;
-    use crate::entities::record::RData;
-    use crate::entities::record_type::RecordType;
+    use crate::entities::{ClassCode, RData, RecordType};
     use crate::utils::testing::ip;
     use bytes::Bytes;
 

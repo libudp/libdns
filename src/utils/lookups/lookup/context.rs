@@ -15,9 +15,7 @@
  */
 
 use super::DelayedCompletableFuture;
-use crate::entities::inet_socket_address::InetSocketAddress;
-use crate::entities::message::Question;
-use crate::entities::record::Record;
+use crate::entities::{InetSocketAddress, Question, Record};
 use crate::hooks::work::{Work, WorkTask};
 use crate::interactions::request::Channel;
 use crate::requests::requester::Requester;

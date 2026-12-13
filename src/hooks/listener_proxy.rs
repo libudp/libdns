@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::message::Question;
+use crate::entities::Question;
 use crate::hooks::connection_listener::ConnectionListener;
 use std::sync::Arc;
 

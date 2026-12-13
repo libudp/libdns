@@ -18,7 +18,7 @@ use std::fmt;
 
 /// The response code of a [`Message`], as defined in RFC 2929.
 ///
-/// [`Message`]: crate::dns::Message
+/// [`Message`]: crate::entities::Message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct ResponseCode(u16);
 

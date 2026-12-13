@@ -14,9 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::class_code::ClassCode;
-use crate::entities::message::Message;
-use crate::entities::record::RData;
+use crate::entities::{ClassCode, Message, RData};
 use crate::errors::unknown_host_error::UnknownHostError;
 use crate::utils::cache::global_cache_view::GlobalCacheView;
 use crate::utils::name::{self, is_subdomain, qualified};
@@ -239,9 +237,7 @@ fn redirect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::class_code::ClassCode;
-    use crate::entities::record::Record;
-    use crate::entities::record_type::RecordType;
+    use crate::entities::{ClassCode, Record, RecordType};
     use crate::errors::unknown_host_error::has_cause;
 
     const SECOND: Duration = Duration::from_secs(1);

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::inet_socket_address::InetSocketAddress;
+use crate::entities::InetSocketAddress;
 use crate::utils::config::lookup_config::LookupConfig;
 use rand::seq::SliceRandom;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -14,10 +14,7 @@
  * limitations under the License.
  */
 
-use crate::entities::class_code::ClassCode;
-use crate::entities::message::Question;
-use crate::entities::record::Record;
-use crate::entities::record_type::RecordType;
+use crate::entities::{ClassCode, Question, Record, RecordType};
 use crate::hooks::element_provider::ElementProvider;
 use crate::hooks::listener_proxy::ListenerProxy;
 use crate::hooks::origin_provider::OriginProvider;
