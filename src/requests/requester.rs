@@ -364,7 +364,7 @@ mod tests {
         Question {
             name: name.to_owned(),
             rrtype: RecordType::A,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
         }
     }
 
@@ -550,7 +550,7 @@ mod tests {
             let aaaa = requester
                 .retrieve_records(
                     &Question {
-                        rrtype: RecordType::AAAA,
+                        rrtype: RecordType::Aaaa,
                         ..question("db.internal")
                     },
                     &[],
@@ -794,7 +794,7 @@ mod tests {
             requester.request(
                 server(),
                 Question {
-                    rrtype: RecordType::AAAA,
+                    rrtype: RecordType::Aaaa,
                     ..question("example.com.")
                 },
                 Vec::new(),

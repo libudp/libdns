@@ -197,7 +197,7 @@ impl Message {
     pub(crate) fn opt(&self) -> Option<&Record> {
         self.additional
             .iter()
-            .find(|record| record.rrtype == RecordType::OPT)
+            .find(|record| record.rrtype == RecordType::Opt)
     }
 
     fn extended_rcode(&self) -> u8 {
@@ -276,7 +276,7 @@ mod tests {
         Record {
             name: name.to_owned(),
             rrtype,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
             ttl: 300,
             rdata,
         }
@@ -296,8 +296,8 @@ mod tests {
             deep_lookup_available: true,
             questions: vec![Question {
                 name: "example.com.".into(),
-                rrtype: RecordType::ANY,
-                rrclass: ClassCode::IN,
+                rrtype: RecordType::Any,
+                rrclass: ClassCode::In,
             }],
             ..Message::default()
         }
@@ -415,27 +415,27 @@ mod tests {
                 ),
                 record(
                     "example.com.",
-                    RecordType::MX,
+                    RecordType::Mx,
                     RData::Unknown(Bytes::from_static(&[0, 1])),
                 ),
                 record(
                     "example.com.",
-                    RecordType::SOA,
+                    RecordType::Soa,
                     RData::Unknown(Bytes::from_static(&[0, 0, 1, 2, 3])),
                 ),
                 record(
                     "example.com.",
-                    RecordType::CNAME,
+                    RecordType::Cname,
                     RData::Unknown(Bytes::new()),
                 ),
                 record(
                     "example.com.",
-                    RecordType::CNAME,
+                    RecordType::Cname,
                     RData::Unknown(Bytes::from_static(&[0, 0xff, 0xff])),
                 ),
                 record(
                     "example.com.",
-                    RecordType::TXT,
+                    RecordType::Txt,
                     RData::Unknown(Bytes::new()),
                 ),
             ];
@@ -446,13 +446,13 @@ mod tests {
         fn extended_rcode_from_opt() {
             let mut bytes = encode(&{
                 let mut message = response();
-                message.rcode = ResponseCode::BADCOOKIE;
+                message.rcode = ResponseCode::Badcookie;
                 message.additional = vec![Record::opt(512, 1, 0, 0, vec![])];
                 message
             });
             assert_eq!(
                 Message::decode(&bytes, false).unwrap().rcode,
-                ResponseCode::BADCOOKIE
+                ResponseCode::Badcookie
             );
 
             bytes[3] &= 0xf0;
@@ -480,22 +480,22 @@ mod tests {
                 ),
                 record(
                     "example.com.",
-                    RecordType::AAAA,
+                    RecordType::Aaaa,
                     RData::Aaaa(Ipv6Addr::LOCALHOST),
                 ),
                 record(
                     "example.com.",
-                    RecordType::NS,
+                    RecordType::Ns,
                     RData::Ns("ns.example.com.".into()),
                 ),
                 record(
                     "www.example.com.",
-                    RecordType::CNAME,
+                    RecordType::Cname,
                     RData::Cname("example.com.".into()),
                 ),
                 record(
                     "example.com.",
-                    RecordType::MX,
+                    RecordType::Mx,
                     RData::Mx {
                         preference: 10,
                         exchange: "mail.example.com.".into(),
@@ -503,7 +503,7 @@ mod tests {
                 ),
                 record(
                     "example.com.",
-                    RecordType::TXT,
+                    RecordType::Txt,
                     RData::Txt(vec![
                         Bytes::from_static(b"v=spf1"),
                         Bytes::from_static(&[0, 255, 1]),
@@ -511,7 +511,7 @@ mod tests {
                 ),
                 record(
                     "example.com.",
-                    RecordType::CAA,
+                    RecordType::Caa,
                     RData::Caa {
                         flags: 128,
                         tag: "issue".into(),
@@ -520,7 +520,7 @@ mod tests {
                 ),
                 record(
                     "_sip._tcp.example.com.",
-                    RecordType::SRV,
+                    RecordType::Srv,
                     RData::Srv {
                         priority: 1,
                         weight: 2,
@@ -531,7 +531,7 @@ mod tests {
             ];
             message.authority = vec![record(
                 "example.com.",
-                RecordType::SOA,
+                RecordType::Soa,
                 RData::Soa {
                     mname: "ns.example.com.".into(),
                     rname: "root.example.com.".into(),
@@ -545,7 +545,7 @@ mod tests {
             message.additional = vec![
                 record(
                     "1.0.0.127.in-addr.arpa.",
-                    RecordType::PTR,
+                    RecordType::Ptr,
                     RData::Ptr("localhost.".into()),
                 ),
                 record(
@@ -555,7 +555,7 @@ mod tests {
                 ),
                 record(
                     "old.example.com.",
-                    RecordType::DNAME,
+                    RecordType::Dname,
                     RData::Dname("new.example.com.".into()),
                 ),
                 Record::opt(
@@ -576,7 +576,7 @@ mod tests {
         #[test]
         fn rejects_code_beyond_opt() {
             let mut message = response();
-            message.rcode = ResponseCode::BADCOOKIE;
+            message.rcode = ResponseCode::Badcookie;
 
             assert!(message.encode(&mut BytesMut::new()).is_err());
             message.additional = vec![Record::opt(512, 2, 0, 0, vec![])];

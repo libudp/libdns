@@ -184,12 +184,12 @@ impl Record {
     pub fn from_address(name: &str, address: IpAddr) -> Self {
         let (rrtype, rdata) = match address {
             IpAddr::V4(address) => (RecordType::A, RData::A(address)),
-            IpAddr::V6(address) => (RecordType::AAAA, RData::Aaaa(address)),
+            IpAddr::V6(address) => (RecordType::Aaaa, RData::Aaaa(address)),
         };
         Self {
             name: name::qualified(name),
             rrtype,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
             ttl: 0,
             rdata,
         }
@@ -205,7 +205,7 @@ impl Record {
     ) -> Self {
         Self {
             name: ROOT.to_owned(),
-            rrtype: RecordType::OPT,
+            rrtype: RecordType::Opt,
             rrclass: ClassCode::from_code(max_payload_size),
             ttl: u32::from(extended_rcode) << OPT_EXTENDED_RCODE_SHIFT
                 | u32::from(version) << OPT_VERSION_SHIFT
@@ -313,28 +313,28 @@ fn decode0(buf: &[u8], start: usize, end: usize, rrtype: RecordType) -> io::Resu
 fn decode_data(reader: &mut Reader<'_>, rrtype: RecordType) -> io::Result<RData> {
     match rrtype {
         // The RDATA of these types is exactly one name, RFC 1035, section 3.3.
-        RecordType::NS => name::decode(reader).map(RData::Ns),
-        RecordType::CNAME => name::decode(reader).map(RData::Cname),
-        RecordType::DNAME => name::decode(reader).map(RData::Dname),
-        RecordType::PTR => name::decode(reader).map(RData::Ptr),
+        RecordType::Ns => name::decode(reader).map(RData::Ns),
+        RecordType::Cname => name::decode(reader).map(RData::Cname),
+        RecordType::Dname => name::decode(reader).map(RData::Dname),
+        RecordType::Ptr => name::decode(reader).map(RData::Ptr),
         RecordType::A => Ok(RData::A(Ipv4Addr::from(
             <[u8; 4]>::try_from(reader.take(4)?).unwrap(),
         ))),
-        RecordType::AAAA => Ok(RData::Aaaa(Ipv6Addr::from(
+        RecordType::Aaaa => Ok(RData::Aaaa(Ipv6Addr::from(
             <[u8; 16]>::try_from(reader.take(16)?).unwrap(),
         ))),
-        RecordType::MX if reader.remaining() >= 3 => Ok(RData::Mx {
+        RecordType::Mx if reader.remaining() >= 3 => Ok(RData::Mx {
             preference: reader.u16()?,
             exchange: name::decode(reader)?,
         }),
-        RecordType::SRV if reader.remaining() >= 7 => Ok(RData::Srv {
+        RecordType::Srv if reader.remaining() >= 7 => Ok(RData::Srv {
             priority: reader.u16()?,
             weight: reader.u16()?,
             port: reader.u16()?,
             target: name::decode(reader)?,
         }),
         // At least one character-string, RFC 1035, section 3.3.14.
-        RecordType::TXT if reader.remaining() > 0 => {
+        RecordType::Txt if reader.remaining() > 0 => {
             let mut values = Vec::new();
             while reader.remaining() > 0 {
                 let length = usize::from(reader.u8()?);
@@ -342,7 +342,7 @@ fn decode_data(reader: &mut Reader<'_>, rrtype: RecordType) -> io::Result<RData>
             }
             Ok(RData::Txt(values))
         }
-        RecordType::CAA => {
+        RecordType::Caa => {
             let flags = reader.u8()?;
             let length = usize::from(reader.u8()?);
             let tag = reader
@@ -353,7 +353,7 @@ fn decode_data(reader: &mut Reader<'_>, rrtype: RecordType) -> io::Result<RData>
             let value = Bytes::copy_from_slice(reader.take(reader.remaining())?);
             Ok(RData::Caa { flags, tag, value })
         }
-        RecordType::SOA => {
+        RecordType::Soa => {
             let mname = name::decode(reader)?;
             let rname = name::decode(reader)?;
             if reader.remaining() != 20 {
@@ -371,7 +371,7 @@ fn decode_data(reader: &mut Reader<'_>, rrtype: RecordType) -> io::Result<RData>
                 min: reader.u32()?,
             })
         }
-        RecordType::OPT => {
+        RecordType::Opt => {
             let mut extensions = Vec::new();
             while reader.remaining() > 0 {
                 let code = reader.u16()?;

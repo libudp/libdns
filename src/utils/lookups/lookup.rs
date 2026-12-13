@@ -135,7 +135,7 @@ impl Lookup {
     fn of(context: Arc<CallbackContext>, name: &str, question: Option<&Question>) -> Self {
         let session = context.requester.client().session_config();
         let mut types = session.lookup_policy.record_types().to_vec();
-        let mut rrclass = ClassCode::IN;
+        let mut rrclass = ClassCode::In;
         let mut cname_cache = None;
         if let Some(question) = question {
             types = vec![question.rrtype];
@@ -457,10 +457,10 @@ impl Lookup {
         end: &mut ConnectionData,
     ) -> Step {
         let code = response.rcode;
-        if code == ResponseCode::NXDOMAIN {
+        if code == ResponseCode::Nxdomain {
             return self.handle_failure(work, question, response, end);
         }
-        if code != ResponseCode::NOERROR {
+        if code != ResponseCode::Noerror {
             // Retry with the next server if the server did not tell us that the domain does not exist.
             work.on_error_response(code);
             end.cause = create_error_response(code).map(Failure::new);
@@ -481,7 +481,7 @@ impl Lookup {
                 return Step::Skip;
             }
         };
-        if question.rrtype == RecordType::CNAME {
+        if question.rrtype == RecordType::Cname {
             return self.flat_map(work, question, names, end);
         }
         if !self.types.contains(&question.rrtype) {
@@ -742,7 +742,7 @@ impl Lookup {
         let negative = response
             .authority
             .iter()
-            .any(|record| record.rrtype == RecordType::SOA);
+            .any(|record| record.rrtype == RecordType::Soa);
         if !response.answers.is_empty() || response.authoritative || negative {
             return None;
         }
@@ -820,8 +820,8 @@ fn unknown_domain() -> io::Error {
 
 /// Whether the type and the class of the record match the question, RFC 1035, section 4.3.2.
 fn answers_question(question: &Question, record: &Record) -> bool {
-    (question.rrtype == RecordType::ANY || record.rrtype == question.rrtype)
-        && (question.rrclass == ClassCode::ANY || record.rrclass == question.rrclass)
+    (question.rrtype == RecordType::Any || record.rrtype == question.rrtype)
+        && (question.rrclass == ClassCode::Any || record.rrclass == question.rrclass)
 }
 
 #[cfg(test)]
@@ -932,16 +932,16 @@ mod tests {
     fn record(name: &str, rdata: RData) -> Record {
         let rrtype = match &rdata {
             RData::A(_) => RecordType::A,
-            RData::Ns(_) => RecordType::NS,
-            RData::Cname(_) => RecordType::CNAME,
-            RData::Soa { .. } => RecordType::SOA,
-            RData::Mx { .. } => RecordType::MX,
+            RData::Ns(_) => RecordType::Ns,
+            RData::Cname(_) => RecordType::Cname,
+            RData::Soa { .. } => RecordType::Soa,
+            RData::Mx { .. } => RecordType::Mx,
             _ => unreachable!(),
         };
         Record {
             name: name.to_owned(),
             rrtype,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
             ttl: 60,
             rdata,
         }
@@ -970,7 +970,7 @@ mod tests {
     }
 
     fn nxdomain(message: &mut Message) {
-        message.rcode = ResponseCode::NXDOMAIN;
+        message.rcode = ResponseCode::Nxdomain;
         message.authoritative = true;
         message.authority = vec![soa("example.com.")];
     }
@@ -1116,7 +1116,7 @@ mod tests {
             let action = setup
                 .requester
                 .retrieve_all_by_name(Some("example.com"), &[]);
-            setup.reply(0, |message| message.rcode = ResponseCode::SERVFAIL);
+            setup.reply(0, |message| message.rcode = ResponseCode::Servfail);
             setup.reply(1, answer);
             action.complete().unwrap();
             assert_eq!(
@@ -1332,7 +1332,7 @@ mod tests {
                 .requester
                 .retrieve_all_by_name(Some("example.com"), &[]);
 
-            setup.reply(0, |message| message.rcode = ResponseCode::SERVFAIL);
+            setup.reply(0, |message| message.rcode = ResponseCode::Servfail);
             assert_eq!(setup.sent()[1].0, server(SECOND));
             setup.reply(1, |message| {
                 message.answers = vec![a("example.com.", "192.0.2.7")]
@@ -1479,7 +1479,7 @@ mod tests {
                 .requester
                 .retrieve_all_by_name(Some("www.example.org"), &[]);
             setup.reply(0, |message| {
-                message.rcode = ResponseCode::NXDOMAIN;
+                message.rcode = ResponseCode::Nxdomain;
                 message.answers = vec![record(
                     "www.example.org.",
                     RData::Cname("www.example.com.".to_owned()),
@@ -1535,14 +1535,14 @@ mod tests {
         #[test]
         fn localhost_is_never_asked() {
             let setup = setup(&[FIRST], |_| {});
-            for rrtype in [RecordType::MX, RecordType::AAAA] {
+            for rrtype in [RecordType::Mx, RecordType::Aaaa] {
                 let question = Question {
                     name: "localhost.".to_owned(),
                     rrtype,
-                    rrclass: ClassCode::IN,
+                    rrclass: ClassCode::In,
                 };
                 let result = setup.requester.retrieve_records(&question, &[]).complete();
-                if rrtype == RecordType::AAAA {
+                if rrtype == RecordType::Aaaa {
                     // The type of the question decides, not the IPv4 only policy of the setup.
                     let records = result.unwrap();
                     assert_eq!(records[0].address(), Some(ip("::1")));
@@ -1627,7 +1627,7 @@ mod tests {
                 setup.names(),
                 [
                     ("example.com.".to_owned(), RecordType::A),
-                    ("example.com.".to_owned(), RecordType::AAAA)
+                    ("example.com.".to_owned(), RecordType::Aaaa)
                 ]
             );
             setup.reply(0, |message| {
@@ -1811,7 +1811,7 @@ mod tests {
 
             assert_eq!(setup.names()[0].0, "db.ns1.svc.cluster.local.");
             setup.reply(0, |message| {
-                message.rcode = ResponseCode::NXDOMAIN;
+                message.rcode = ResponseCode::Nxdomain;
                 message.authoritative = true;
             });
             assert_eq!(setup.names()[1].0, "db.svc.cluster.local.");
@@ -1827,12 +1827,12 @@ mod tests {
             let setup = setup(&[FIRST], |_| {});
             let question = Question {
                 name: "example.com.".to_owned(),
-                rrtype: RecordType::MX,
-                rrclass: ClassCode::IN,
+                rrtype: RecordType::Mx,
+                rrclass: ClassCode::In,
             };
             let action = setup.requester.retrieve_records(&question, &[]);
 
-            assert_eq!(setup.names(), [("example.com.".to_owned(), RecordType::MX)]);
+            assert_eq!(setup.names(), [("example.com.".to_owned(), RecordType::Mx)]);
             let mx = record(
                 "example.com.",
                 RData::Mx {
@@ -1850,8 +1850,8 @@ mod tests {
             let setup = setup(&[FIRST], |_| {});
             let question = Question {
                 name: "example.com.".to_owned(),
-                rrtype: RecordType::MX,
-                rrclass: ClassCode::IN,
+                rrtype: RecordType::Mx,
+                rrclass: ClassCode::In,
             };
             let action = setup.requester.retrieve_records(&question, &[]);
 
@@ -1863,7 +1863,7 @@ mod tests {
                 },
             );
             let chaos = Record {
-                rrclass: ClassCode::CHAOS,
+                rrclass: ClassCode::Chaos,
                 ..mx.clone()
             };
             setup.reply(0, |message| {
@@ -1884,8 +1884,8 @@ mod tests {
 
             let aaaa = Record {
                 name: "example.com.".to_owned(),
-                rrtype: RecordType::AAAA,
-                rrclass: ClassCode::IN,
+                rrtype: RecordType::Aaaa,
+                rrclass: ClassCode::In,
                 ttl: 300,
                 rdata: RData::Aaaa("2001:db8::1".parse().unwrap()),
             };
@@ -1903,14 +1903,14 @@ mod tests {
             let setup = setup(&[FIRST], |_| {});
             let question = Question {
                 name: "bücher.example.".to_owned(),
-                rrtype: RecordType::MX,
-                rrclass: ClassCode::IN,
+                rrtype: RecordType::Mx,
+                rrclass: ClassCode::In,
             };
             let _action = setup.requester.retrieve_records(&question, &[]);
 
             assert_eq!(
                 setup.names(),
-                [("xn--bcher-kva.example.".to_owned(), RecordType::MX)]
+                [("xn--bcher-kva.example.".to_owned(), RecordType::Mx)]
             );
         }
     }

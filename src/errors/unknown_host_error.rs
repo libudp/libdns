@@ -51,8 +51,8 @@ impl UnknownHostError {
 
     pub(crate) fn response(code: ResponseCode) -> Self {
         let message = match code {
-            ResponseCode::SERVFAIL => "The DNS server encountered an internal error".to_owned(),
-            ResponseCode::NXDOMAIN => "Unknown Domain".to_owned(),
+            ResponseCode::Servfail => "The DNS server encountered an internal error".to_owned(),
+            ResponseCode::Nxdomain => "Unknown Domain".to_owned(),
             code => code.meaning().to_owned(),
         };
         Self {
@@ -84,9 +84,9 @@ impl Error for UnknownHostError {
 
 pub(crate) fn create_error_response(code: ResponseCode) -> Option<io::Error> {
     let kind = match code {
-        ResponseCode::NOERROR => return None,
-        ResponseCode::NXDOMAIN => io::ErrorKind::NotFound,
-        ResponseCode::NOTIMP | ResponseCode::REFUSED => io::ErrorKind::Unsupported,
+        ResponseCode::Noerror => return None,
+        ResponseCode::Nxdomain => io::ErrorKind::NotFound,
+        ResponseCode::Notimp | ResponseCode::Refused => io::ErrorKind::Unsupported,
         _ => io::ErrorKind::Other,
     };
     Some(io::Error::new(kind, UnknownHostError::response(code)))
@@ -117,7 +117,7 @@ mod tests {
     fn transport_failures() {
         let transport = || io::Error::from(io::ErrorKind::ConnectionReset);
         let timeout = || io::Error::from(io::ErrorKind::TimedOut);
-        let response = || create_error_response(ResponseCode::NXDOMAIN).unwrap();
+        let response = || create_error_response(ResponseCode::Nxdomain).unwrap();
         let cases: [(Box<dyn Error + Send + Sync>, bool); 5] = [
             (Box::new(transport()), true),
             (Box::new(timeout()), true),
@@ -145,13 +145,13 @@ mod tests {
     #[test]
     fn from_response() {
         let cases = [
-            (ResponseCode::NOERROR, None),
-            (ResponseCode::FORMERR, Some(io::ErrorKind::Other)),
-            (ResponseCode::SERVFAIL, Some(io::ErrorKind::Other)),
-            (ResponseCode::NXDOMAIN, Some(io::ErrorKind::NotFound)),
-            (ResponseCode::NOTIMP, Some(io::ErrorKind::Unsupported)),
-            (ResponseCode::REFUSED, Some(io::ErrorKind::Unsupported)),
-            (ResponseCode::NOTAUTH, Some(io::ErrorKind::Other)),
+            (ResponseCode::Noerror, None),
+            (ResponseCode::Formerr, Some(io::ErrorKind::Other)),
+            (ResponseCode::Servfail, Some(io::ErrorKind::Other)),
+            (ResponseCode::Nxdomain, Some(io::ErrorKind::NotFound)),
+            (ResponseCode::Notimp, Some(io::ErrorKind::Unsupported)),
+            (ResponseCode::Refused, Some(io::ErrorKind::Unsupported)),
+            (ResponseCode::Notauth, Some(io::ErrorKind::Other)),
             (ResponseCode::from_code(3841), Some(io::ErrorKind::Other)),
         ];
         for (code, kind) in cases {

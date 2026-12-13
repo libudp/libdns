@@ -95,9 +95,9 @@ impl LookupPolicy {
     /// The record types that need to be queried during lookup.
     pub fn record_types(self) -> &'static [RecordType] {
         match (self.allows_ipv4(), self.allows_ipv6()) {
-            (true, true) => &[RecordType::A, RecordType::AAAA],
+            (true, true) => &[RecordType::A, RecordType::Aaaa],
             (true, false) => &[RecordType::A],
-            _ => &[RecordType::AAAA],
+            _ => &[RecordType::Aaaa],
         }
     }
 
@@ -251,7 +251,7 @@ mod tests {
                 false,
                 true,
                 true,
-                vec![RecordType::AAAA],
+                vec![RecordType::Aaaa],
                 ip("::1"),
             ),
             (
@@ -259,7 +259,7 @@ mod tests {
                 true,
                 true,
                 false,
-                vec![RecordType::A, RecordType::AAAA],
+                vec![RecordType::A, RecordType::Aaaa],
                 ip("127.0.0.1"),
             ),
             (
@@ -267,7 +267,7 @@ mod tests {
                 true,
                 true,
                 true,
-                vec![RecordType::A, RecordType::AAAA],
+                vec![RecordType::A, RecordType::Aaaa],
                 ip("::1"),
             ),
             (
@@ -275,7 +275,7 @@ mod tests {
                 true,
                 true,
                 false,
-                vec![RecordType::A, RecordType::AAAA],
+                vec![RecordType::A, RecordType::Aaaa],
                 ip("127.0.0.1"),
             ),
         ];

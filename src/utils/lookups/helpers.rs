@@ -116,7 +116,7 @@ pub(crate) fn cnames(
             continue;
         };
         // An alias of another class says nothing about the name of the question.
-        if rrclass.is_some_and(|rrclass| rrclass != ClassCode::ANY && rrclass != record.rrclass) {
+        if rrclass.is_some_and(|rrclass| rrclass != ClassCode::Any && rrclass != record.rrclass) {
             continue;
         }
         let from = qualified(&record.name);
@@ -250,7 +250,7 @@ mod tests {
         Record {
             name: name.to_owned(),
             rrtype,
-            rrclass: ClassCode::IN,
+            rrclass: ClassCode::In,
             ttl,
             rdata,
         }
@@ -266,15 +266,15 @@ mod tests {
             expire: 1_209_600,
             min,
         };
-        record(name, RecordType::SOA, ttl, rdata)
+        record(name, RecordType::Soa, ttl, rdata)
     }
 
     fn cname(name: &str, target: &str) -> Record {
-        record(name, RecordType::CNAME, 60, RData::Cname(target.into()))
+        record(name, RecordType::Cname, 60, RData::Cname(target.into()))
     }
 
     fn dname(name: &str, target: &str) -> Record {
-        record(name, RecordType::DNAME, 60, RData::Dname(target.into()))
+        record(name, RecordType::Dname, 60, RData::Dname(target.into()))
     }
 
     fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {

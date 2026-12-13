@@ -54,7 +54,7 @@ fn question(name: &str, rrtype: RecordType) -> Question {
     Question {
         name: name.to_owned(),
         rrtype,
-        rrclass: ClassCode::IN,
+        rrclass: ClassCode::In,
     }
 }
 
@@ -142,7 +142,7 @@ fn follows_cname() {
 fn mail_servers() {
     let manager = builder(GOOGLE).build().unwrap();
     let records = manager
-        .retrieve_records(&question("gmail.com.", RecordType::MX))
+        .retrieve_records(&question("gmail.com.", RecordType::Mx))
         .complete()
         .unwrap();
     println!("gmail.com MX = {records:?}");
@@ -163,7 +163,7 @@ fn tcp_fallback() {
         .build()
         .unwrap();
     let records = manager
-        .retrieve_records(&question("google.com.", RecordType::TXT))
+        .retrieve_records(&question("google.com.", RecordType::Txt))
         .complete()
         .unwrap();
     println!("google.com TXT = {} records", records.len());
