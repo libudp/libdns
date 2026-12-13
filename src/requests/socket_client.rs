@@ -29,7 +29,7 @@ use libev::entities::channel::concrete::ThreadChannel as StreamChannel;
 use libev::entities::channel::middleman::BufferedChannel;
 use libev::hooks::{EventListener, ListenerAdapter};
 use libev::requests::sockactions::SocketAction;
-use libev::{DefaultSocketManagerBuilder, SocketManager};
+use libev::{DefaultSocketManagerBuilder, ManagerBase as _, SocketManager};
 use libudp::entities::channel::concrete::ThreadChannel as DatagramThreadChannel;
 use libudp::entities::channel::middleman::DatagramChannel;
 use libudp::hooks::{
