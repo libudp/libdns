@@ -264,9 +264,9 @@ dependencies = [
 
 [[package]]
 name = "libudp"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "897bd8b6f5b5179dddb5a38fc29f3a107c775c647b9bbee5bd124b0927a77930"
+checksum = "089bed53ab949e2125df5351b6aeee67150cd8d35c31d7079e300ca20624a7d9"
 dependencies = [
  "bytes",
  "futures-core",

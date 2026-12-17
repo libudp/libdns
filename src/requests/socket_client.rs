@@ -456,10 +456,14 @@ impl DatagramListenerAdapter<Datagram, Datagram> for UdpAdapter {
         let Some(client) = self.client.get().and_then(Weak::upgrade) else {
             return Ok(());
         };
-        let Manager::Socket(manager) = channel.manager();
+        let Manager::Socket(manager) = channel.manager() else {
+            return Ok(());
+        };
+        let Some(remote_address) = message.address().as_socket() else {
+            return Ok(());
+        };
         let local_address = manager.local_address();
         run(&self.events, move || {
-            let remote_address = message.address();
             SocketHandler::new(client).handle_datagram(
                 message.data(),
                 local_address,
