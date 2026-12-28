@@ -34,22 +34,22 @@ use std::time::Duration;
 const IDENTIFY_BACKOFF: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Transport {
-    Udp,
-    Tcp,
+pub(crate) enum SocketType {
+    Datagram,
+    Stream,
 }
 
-impl fmt::Display for Transport {
+impl fmt::Display for SocketType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Udp => "UDP",
-            Self::Tcp => "TCP",
+            Self::Datagram => "UDP",
+            Self::Stream => "TCP",
         })
     }
 }
 
 pub(crate) trait Channel: Send + Sync {
-    fn transport(&self) -> Transport;
+    fn socket_type(&self) -> SocketType;
 
     /// Writes the message with the provided id in place of its own.
     fn write(&self, address: SocketAddr, id: u16, message: &Message) -> io::Result<()>;
@@ -202,7 +202,7 @@ impl Request {
         additional_records: &[Record],
     ) -> Option<u16> {
         let config = client.socket_config();
-        let size = if channel.transport() == Transport::Tcp || !config.extension_enabled {
+        let size = if channel.socket_type() == SocketType::Stream || !config.extension_enabled {
             0
         } else {
             config.max_buffer_size
@@ -240,23 +240,25 @@ impl Request {
     pub(crate) fn handle_response(
         self: &Arc<Self>,
         response: InteractionCallbackResponse,
-        received_over: Transport,
+        channel_type: SocketType,
     ) {
         // A response that does not answer this query must not even start a TCP connection.
-        if !self.is_expected(&response, received_over) {
+        if !self.is_expected(&response, channel_type) {
             return;
         }
         // Check if the response was truncated and a fallback to TCP is possible.
-        let truncated = received_over == Transport::Udp && response.message().truncated;
+        let truncated = channel_type == SocketType::Datagram && response.message().truncated;
         if truncated && self.can_reconnect() {
             let this = Arc::clone(self);
-            self.reconnect(Box::new(move |_| this.complete(response, Transport::Udp)));
+            self.reconnect(Box::new(move |_| {
+                this.complete(response, SocketType::Datagram)
+            }));
             return;
         }
-        self.complete(response, received_over);
+        self.complete(response, channel_type);
     }
 
-    fn complete(self: &Arc<Self>, response: InteractionCallbackResponse, received_over: Transport) {
+    fn complete(self: &Arc<Self>, response: InteractionCallbackResponse, channel_type: SocketType) {
         let message = response.message();
         if self.cookie.is_some() {
             if let Some(received) = message.cookie_data() {
@@ -266,7 +268,7 @@ impl Request {
             }
         }
         // A server that does not understand the OPT record is asked without it, RFC 6891, section 7.
-        let unsupported = received_over == Transport::Udp
+        let unsupported = channel_type == SocketType::Datagram
             && matches!(message.rcode, ResponseCode::Formerr | ResponseCode::Notimp)
             && message.opt().is_none();
         if self.payload_size.is_some() && unsupported {
@@ -277,7 +279,7 @@ impl Request {
             self.client.manager().refuse_extension(&self.origin);
             self.retry();
         } else if self.cookie.is_some() && message.rcode == ResponseCode::Badcookie {
-            self.on_cookie_refused(received_over);
+            self.on_cookie_refused(channel_type);
         } else {
             self.result.complete(response);
         }
@@ -286,7 +288,7 @@ impl Request {
     fn is_expected(
         &self,
         response: &InteractionCallbackResponse,
-        received_over: Transport,
+        channel_type: SocketType,
     ) -> bool {
         let message = response.message();
         let questions = &message.questions;
@@ -309,13 +311,13 @@ impl Request {
                 "Ignoring response from {} with an invalid OPT record",
                 self.address
             );
-        } else if !self.is_cookie_valid(message.cookie(), received_over) {
+        } else if !self.is_cookie_valid(message.cookie(), channel_type) {
             warn!(
                 "Ignoring response from {} with a wrong cookie",
                 self.address
             );
-        } else if received_over == Transport::Udp
-            && (self.channel.transport() == Transport::Tcp
+        } else if channel_type == SocketType::Datagram
+            && (self.channel.socket_type() == SocketType::Stream
                 || !self.channel.is_local(response.local_address()))
         {
             // The response has to arrive on the socket the query was sent from, RFC 5452, section 9.1.
@@ -335,7 +337,7 @@ impl Request {
                 || expected.name == question.name)
     }
 
-    fn is_cookie_valid(&self, received: Option<&[u8]>, received_over: Transport) -> bool {
+    fn is_cookie_valid(&self, received: Option<&[u8]>, channel_type: SocketType) -> bool {
         let cookie = match &self.cookie {
             Some(cookie) => cookie,
             None => return true,
@@ -343,7 +345,7 @@ impl Request {
         let Some(received) = received else {
             // A connection can not be spoofed like a datagram, so the cookie is not needed over TCP. A server
             // that stops sending cookies is trusted again after a few responses, RFC 7873, section 5.3.
-            return received_over == Transport::Tcp
+            return channel_type == SocketType::Stream
                 || cookie.len() == CLIENT_COOKIE_LENGTH
                 || self.client.manager().miss_cookie(&self.origin);
         };
@@ -352,7 +354,7 @@ impl Request {
             && received[..CLIENT_COOKIE_LENGTH] == cookie[..CLIENT_COOKIE_LENGTH]
     }
 
-    fn on_cookie_refused(self: &Arc<Self>, received_over: Transport) {
+    fn on_cookie_refused(self: &Arc<Self>, channel_type: SocketType) {
         if !self.is_retry {
             self.retry();
             return;
@@ -365,7 +367,7 @@ impl Request {
         };
         // The query is asked over TCP after the second BADCOOKIE response, RFC 7873, section 5.3. A refusal that
         // led to a failed TCP retry already fails the query.
-        if received_over == Transport::Udp
+        if channel_type == SocketType::Datagram
             && self.can_reconnect()
             && !self.tcp_retry_started.load(Ordering::SeqCst)
         {
@@ -398,7 +400,7 @@ impl Request {
             self.id.get().is_none(),
             "Cannot execute packet more than once"
         );
-        let transport = self.channel.transport();
+        let socket_type = self.channel.socket_type();
         let Some(id) = self
             .client
             .manager()
@@ -410,7 +412,7 @@ impl Request {
                 self.question()
             ));
             WorkTask::new(self.listener.clone()).on_request(self.address, Err(&error));
-            self.on_failure(&format!("Failed to send {transport} packet"), Some(error));
+            self.on_failure(&format!("Failed to send {socket_type} packet"), Some(error));
             return;
         };
         self.id.set(id).ok();
@@ -421,7 +423,7 @@ impl Request {
             .when_complete(move |outcome| this.on_complete(outcome));
 
         debug!(
-            "Sending {transport} packet with id {id} to {}: {:?}",
+            "Sending {socket_type} packet with id {id} to {}: {:?}",
             self.address,
             self.question()
         );
@@ -432,7 +434,7 @@ impl Request {
             }
             Err(error) => {
                 WorkTask::new(self.listener.clone()).on_request(self.address, Err(&error));
-                self.on_failure(&format!("Failed to send {transport} packet"), Some(error));
+                self.on_failure(&format!("Failed to send {socket_type} packet"), Some(error));
             }
         };
     }
@@ -500,7 +502,7 @@ impl Request {
     }
 
     fn can_reconnect(&self) -> bool {
-        self.client.is_tcp_enabled() && self.channel.transport() == Transport::Udp
+        self.client.is_tcp_enabled() && self.channel.socket_type() == SocketType::Datagram
     }
 
     fn reconnect(self: &Arc<Self>, fallback: Fallback) {
@@ -544,7 +546,7 @@ impl Request {
         tcp_result.when_complete(move |_| {
             match tcp_response.get() {
                 Ok(response) => {
-                    this.handle_response(response, Transport::Tcp);
+                    this.handle_response(response, SocketType::Stream);
                     // Only a connection without a pending response is used again.
                     this.client.release_connection(tcp_channel);
                 }
@@ -581,7 +583,7 @@ impl Request {
                 self.address
             ),
             Some(request) if Arc::ptr_eq(&request, self) => {
-                self.handle_response(response, Transport::Tcp)
+                self.handle_response(response, SocketType::Stream)
             }
             _ => {
                 self.on_failure("Received TCP packet with unexpected id", None);
@@ -618,7 +620,7 @@ pub(crate) mod tests {
     type Requests = Vec<Arc<Request>>;
 
     pub(crate) struct FakeChannel {
-        pub(crate) transport: Transport,
+        pub(crate) socket_type: SocketType,
         pub(crate) writes: Mutex<Vec<(SocketAddr, Message)>>,
         pub(crate) tasks: Mutex<Vec<(Duration, Task)>>,
         pub(crate) attached: Mutex<Requests>,
@@ -628,9 +630,9 @@ pub(crate) mod tests {
     }
 
     impl FakeChannel {
-        pub(crate) fn new(transport: Transport) -> Arc<Self> {
+        pub(crate) fn new(socket_type: SocketType) -> Arc<Self> {
             Arc::new(Self {
-                transport,
+                socket_type,
                 writes: Mutex::new(Vec::new()),
                 tasks: Mutex::new(Vec::new()),
                 attached: Mutex::new(Vec::new()),
@@ -663,8 +665,8 @@ pub(crate) mod tests {
     }
 
     impl Channel for FakeChannel {
-        fn transport(&self) -> Transport {
-            self.transport
+        fn socket_type(&self) -> SocketType {
+            self.socket_type
         }
 
         fn write(&self, address: SocketAddr, id: u16, message: &Message) -> io::Result<()> {
@@ -775,7 +777,7 @@ pub(crate) mod tests {
         ) -> Self {
             let (mut session, mut socket) = (SessionConfig::default(), SocketConfig::default());
             configure(&mut session, &mut socket);
-            let channel = FakeChannel::new(Transport::Udp);
+            let channel = FakeChannel::new(SocketType::Datagram);
             Self {
                 client: Arc::new(FakeClient {
                     manager: ConnectionManager::new(),
@@ -955,7 +957,7 @@ pub(crate) mod tests {
             assert!(fixture.client.manager.request(server(), id).is_some());
             assert!(!request.is_done());
 
-            request.handle_response(response(id, "example.com.", None), Transport::Udp);
+            request.handle_response(response(id, "example.com.", None), SocketType::Datagram);
 
             assert!(request.is_done());
             assert_eq!(fixture.result.get().unwrap().message().xid, id);
@@ -970,14 +972,14 @@ pub(crate) mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
 
-            request.handle_response(response(id, "other.example.", None), Transport::Udp);
+            request.handle_response(response(id, "other.example.", None), SocketType::Datagram);
             assert!(!request.is_done());
 
             let mut two = response(id, "example.com.", None).into_message();
             two.questions.push(question("example.com."));
             request.handle_response(
                 InteractionCallbackResponse::new(two, server(), None),
-                Transport::Udp,
+                SocketType::Datagram,
             );
             assert!(!request.is_done());
 
@@ -985,7 +987,7 @@ pub(crate) mod tests {
             other_type.questions[0].rrtype = RecordType::Aaaa;
             request.handle_response(
                 InteractionCallbackResponse::new(other_type, server(), None),
-                Transport::Udp,
+                SocketType::Datagram,
             );
             assert!(!request.is_done());
         }
@@ -999,9 +1001,9 @@ pub(crate) mod tests {
                 request.execute();
                 let id = fixture.channel.written()[0].xid;
 
-                request.handle_response(response(id, "example.com.", None), Transport::Udp);
+                request.handle_response(response(id, "example.com.", None), SocketType::Datagram);
                 assert_eq!(request.is_done(), !checked);
-                request.handle_response(response(id, "ExAmPle.CoM.", None), Transport::Udp);
+                request.handle_response(response(id, "ExAmPle.CoM.", None), SocketType::Datagram);
                 assert!(request.is_done());
             }
         }
@@ -1014,7 +1016,7 @@ pub(crate) mod tests {
 
             request.handle_response(
                 response(id, "example.com.", Some(received.clone())),
-                Transport::Udp,
+                SocketType::Datagram,
             );
 
             assert!(request.is_done());
@@ -1031,7 +1033,10 @@ pub(crate) mod tests {
             let short = [ours.clone(), vec![7; 4]].concat();
             let long = [ours.clone(), vec![7; 33]].concat();
             for cookie in [wrong, short, long] {
-                request.handle_response(response(id, "example.com.", Some(cookie)), Transport::Udp);
+                request.handle_response(
+                    response(id, "example.com.", Some(cookie)),
+                    SocketType::Datagram,
+                );
                 assert!(!request.is_done());
             }
             assert_eq!(fixture.cookie(), ours);
@@ -1041,7 +1046,10 @@ pub(crate) mod tests {
         fn cookieless_server() {
             let fixture = Fixture::new();
             let (first, first_id) = fixture.execute();
-            first.handle_response(response(first_id, "example.com.", None), Transport::Udp);
+            first.handle_response(
+                response(first_id, "example.com.", None),
+                SocketType::Datagram,
+            );
             assert!(first.is_done());
 
             let manager = &fixture.client.manager;
@@ -1057,7 +1065,10 @@ pub(crate) mod tests {
             );
             second.execute();
             let second_id = fixture.channel.written()[1].xid;
-            second.handle_response(response(second_id, "example.com.", None), Transport::Udp);
+            second.handle_response(
+                response(second_id, "example.com.", None),
+                SocketType::Datagram,
+            );
             assert!(!second.is_done());
         }
 
@@ -1066,11 +1077,11 @@ pub(crate) mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
             let received = with_cookie(&fixture);
-            let mut refusal = response(id, "example.com.", Some(received.clone())).into_message();
-            refusal.rcode = ResponseCode::Badcookie;
-            let refusal = InteractionCallbackResponse::new(refusal, server(), None);
+            let mut refused = response(id, "example.com.", Some(received.clone())).into_message();
+            refused.rcode = ResponseCode::Badcookie;
+            let refused = InteractionCallbackResponse::new(refused, server(), None);
 
-            request.handle_response(refusal.clone(), Transport::Udp);
+            request.handle_response(refused.clone(), SocketType::Datagram);
 
             assert!(!fixture.result.is_done());
             let written = fixture.channel.written();
@@ -1082,11 +1093,11 @@ pub(crate) mod tests {
                 .request(server(), written[1].xid)
                 .unwrap();
 
-            let mut second = refusal.into_message();
+            let mut second = refused.into_message();
             second.xid = written[1].xid;
             retry.handle_response(
                 InteractionCallbackResponse::new(second, server(), None),
-                Transport::Udp,
+                SocketType::Datagram,
             );
 
             let error = fixture.result.get().unwrap_err();
@@ -1106,18 +1117,18 @@ pub(crate) mod tests {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
             let received = with_cookie(&fixture);
-            let mut refusal = response(id, "example.com.", Some(received.clone())).into_message();
-            refusal.rcode = ResponseCode::Badcookie;
+            let mut refused = response(id, "example.com.", Some(received.clone())).into_message();
+            refused.rcode = ResponseCode::Badcookie;
             request.handle_response(
-                InteractionCallbackResponse::new(refusal, server(), None),
-                Transport::Udp,
+                InteractionCallbackResponse::new(refused, server(), None),
+                SocketType::Datagram,
             );
 
             let retry_id = fixture.channel.written()[1].xid;
             let retry = fixture.client.manager.request(server(), retry_id).unwrap();
             retry.handle_response(
                 response(retry_id, "example.com.", Some(received)),
-                Transport::Udp,
+                SocketType::Datagram,
             );
 
             assert_eq!(fixture.result.get().unwrap().message().xid, retry_id);
@@ -1133,10 +1144,10 @@ pub(crate) mod tests {
             let (request, id) = fixture.execute();
 
             for _ in 0..2 {
-                request.handle_response(response(id, "example.com.", None), Transport::Udp);
+                request.handle_response(response(id, "example.com.", None), SocketType::Datagram);
                 assert!(!request.is_done());
             }
-            request.handle_response(response(id, "example.com.", None), Transport::Udp);
+            request.handle_response(response(id, "example.com.", None), SocketType::Datagram);
             assert!(request.is_done());
             assert_eq!(fixture.cookie().len(), CLIENT_COOKIE_LENGTH);
         }
@@ -1145,12 +1156,12 @@ pub(crate) mod tests {
         fn extension_refused() {
             let fixture = Fixture::new();
             let (request, id) = fixture.execute();
-            let mut refusal = response(id, "example.com.", None).into_message();
-            refusal.rcode = ResponseCode::Formerr;
+            let mut refused = response(id, "example.com.", None).into_message();
+            refused.rcode = ResponseCode::Formerr;
 
             request.handle_response(
-                InteractionCallbackResponse::new(refusal, server(), None),
-                Transport::Udp,
+                InteractionCallbackResponse::new(refused, server(), None),
+                SocketType::Datagram,
             );
 
             assert!(!fixture.result.is_done());
@@ -1169,7 +1180,7 @@ pub(crate) mod tests {
             let retry = manager.request(server(), written[1].xid).unwrap();
             retry.handle_response(
                 response(written[1].xid, "example.com.", None),
-                Transport::Udp,
+                SocketType::Datagram,
             );
             assert!(fixture.result.get().is_ok());
         }
@@ -1183,7 +1194,7 @@ pub(crate) mod tests {
             twice.additional.push(twice.additional[0].clone());
             request.handle_response(
                 InteractionCallbackResponse::new(twice, server(), None),
-                Transport::Udp,
+                SocketType::Datagram,
             );
             assert!(!request.is_done());
 
@@ -1193,7 +1204,7 @@ pub(crate) mod tests {
             named.additional.push(opt);
             request.handle_response(
                 InteractionCallbackResponse::new(named, server(), None),
-                Transport::Udp,
+                SocketType::Datagram,
             );
             assert!(!request.is_done());
         }
@@ -1224,7 +1235,7 @@ pub(crate) mod tests {
                 session.default_timeout = Some(Duration::from_secs(2));
             });
             let (request, id) = answered.execute();
-            request.handle_response(response(id, "example.com.", None), Transport::Udp);
+            request.handle_response(response(id, "example.com.", None), SocketType::Datagram);
             answered.channel.run_tasks();
             assert!(answered.result.get().is_ok());
             assert!(answered.channel.delays().is_empty());
@@ -1255,7 +1266,7 @@ pub(crate) mod tests {
 
             request.handle_response(
                 InteractionCallbackResponse::new(spoofed, server(), Some(server())),
-                Transport::Udp,
+                SocketType::Datagram,
             );
 
             assert!(fixture.client.connects.lock().unwrap().is_empty());
@@ -1278,9 +1289,9 @@ pub(crate) mod tests {
             )];
             request.handle_response(
                 InteractionCallbackResponse::new(cut, server(), Some(server())),
-                Transport::Udp,
+                SocketType::Datagram,
             );
-            let tcp = FakeChannel::new(Transport::Tcp);
+            let tcp = FakeChannel::new(SocketType::Stream);
             fixture.client.connected(Ok(tcp.clone()));
 
             // The TCP response carries no cookie, which is fine over a connection.
@@ -1294,19 +1305,19 @@ pub(crate) mod tests {
         fn cookie_refused_twice() {
             let fixture = Fixture::with_tcp(|_, _| {});
             let (request, id) = fixture.execute();
-            let refusal = |id| {
-                let mut refusal =
+            let refused = |id| {
+                let mut refused =
                     response(id, "example.com.", Some(with_cookie(&fixture))).into_message();
-                refusal.rcode = ResponseCode::Badcookie;
-                InteractionCallbackResponse::new(refusal, server(), None)
+                refused.rcode = ResponseCode::Badcookie;
+                InteractionCallbackResponse::new(refused, server(), None)
             };
-            request.handle_response(refusal(id), Transport::Udp);
+            request.handle_response(refused(id), SocketType::Datagram);
             let retry_id = fixture.channel.written()[1].xid;
             let retry = fixture.client.manager.request(server(), retry_id).unwrap();
-            retry.handle_response(refusal(retry_id), Transport::Udp);
+            retry.handle_response(refused(retry_id), SocketType::Datagram);
 
             assert_eq!(fixture.client.connects.lock().unwrap().len(), 1);
-            let tcp = FakeChannel::new(Transport::Tcp);
+            let tcp = FakeChannel::new(SocketType::Stream);
             fixture.client.connected(Ok(tcp.clone()));
             let sent = tcp.written();
             tcp.request()
@@ -1328,10 +1339,10 @@ pub(crate) mod tests {
                 refused.truncated = truncated;
                 InteractionCallbackResponse::new(refused, server(), None)
             };
-            request.handle_response(refused(id, false), Transport::Udp);
+            request.handle_response(refused(id, false), SocketType::Datagram);
             let retry_id = fixture.channel.written()[1].xid;
             let retry = fixture.client.manager.request(server(), retry_id).unwrap();
-            retry.handle_response(refused(retry_id, true), Transport::Udp);
+            retry.handle_response(refused(retry_id, true), SocketType::Datagram);
             fixture.client.connected(Err(io::Error::other("refused")));
 
             // The failed TCP retry does not start another one, and the timeout is not needed to fail the query.
@@ -1346,11 +1357,11 @@ pub(crate) mod tests {
             let fixture = Fixture::with_tcp(|_, _| {});
             let (request, id) = fixture.execute();
 
-            request.handle_response(truncated(id), Transport::Udp);
+            request.handle_response(truncated(id), SocketType::Datagram);
             assert!(!fixture.result.is_done());
             assert_eq!(fixture.client.connects.lock().unwrap().len(), 1);
 
-            let tcp = FakeChannel::new(Transport::Tcp);
+            let tcp = FakeChannel::new(SocketType::Stream);
             fixture.client.connected(Ok(tcp.clone()));
 
             let sent = tcp.written();
@@ -1380,13 +1391,15 @@ pub(crate) mod tests {
         fn udp_for_tcp() {
             let fixture = Fixture::with_tcp(|_, _| {});
             let (request, id) = fixture.execute();
-            request.handle_response(truncated(id), Transport::Udp);
-            let tcp = FakeChannel::new(Transport::Tcp);
+            request.handle_response(truncated(id), SocketType::Datagram);
+            let tcp = FakeChannel::new(SocketType::Stream);
             fixture.client.connected(Ok(tcp.clone()));
 
             let sent = tcp.written();
-            tcp.request()
-                .handle_response(response(sent[0].xid, "example.com.", None), Transport::Udp);
+            tcp.request().handle_response(
+                response(sent[0].xid, "example.com.", None),
+                SocketType::Datagram,
+            );
 
             assert!(!fixture.result.is_done());
         }
@@ -1395,13 +1408,13 @@ pub(crate) mod tests {
         fn truncated_stays() {
             let udp_only = Fixture::new();
             let (request, id) = udp_only.execute();
-            request.handle_response(truncated(id), Transport::Udp);
+            request.handle_response(truncated(id), SocketType::Datagram);
             assert!(udp_only.result.get().unwrap().message().truncated);
             assert!(udp_only.client.connects.lock().unwrap().is_empty());
 
             let tcp = Fixture::with_tcp(|_, _| {});
             let (request, id) = tcp.execute();
-            request.handle_response(truncated(id), Transport::Udp);
+            request.handle_response(truncated(id), SocketType::Datagram);
             tcp.client.connected(Err(io::Error::other("refused")));
             assert!(tcp.result.get().unwrap().message().truncated);
         }
@@ -1416,7 +1429,7 @@ pub(crate) mod tests {
 
             fixture.channel.run_tasks();
             assert!(!fixture.result.is_done());
-            let tcp = FakeChannel::new(Transport::Tcp);
+            let tcp = FakeChannel::new(SocketType::Stream);
             fixture.client.connected(Ok(tcp.clone()));
             let tcp_id = tcp.written()[0].xid;
             tcp.request()
@@ -1433,8 +1446,8 @@ pub(crate) mod tests {
             });
             let (request, id) = fixture.execute();
 
-            request.handle_response(truncated(id), Transport::Udp);
-            request.handle_response(truncated(id), Transport::Udp);
+            request.handle_response(truncated(id), SocketType::Datagram);
+            request.handle_response(truncated(id), SocketType::Datagram);
             fixture.channel.run_tasks();
 
             assert_eq!(fixture.client.connects.lock().unwrap().len(), 1);

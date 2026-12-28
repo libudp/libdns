@@ -16,7 +16,7 @@
 
 use crate::entities::Message;
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
-use crate::interactions::request::{Client, Transport};
+use crate::interactions::request::{Client, SocketType};
 use log::{debug, warn};
 use std::io;
 use std::net::SocketAddr;
@@ -65,7 +65,7 @@ impl SocketHandler {
                     "Received a UDP packet with id {id} from {remote_address}: {:?}",
                     response.message()
                 );
-                request.handle_response(response, Transport::Udp);
+                request.handle_response(response, SocketType::Datagram);
             }
         }
     }
