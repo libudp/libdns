@@ -363,8 +363,12 @@ impl Request {
                 "Received BADCOOKIE response after retrying with the new cookie",
             )
         };
-        // The query is asked over TCP after the second BADCOOKIE response, RFC 7873, section 5.3.
-        if received_over == Transport::Udp && self.can_reconnect() {
+        // The query is asked over TCP after the second BADCOOKIE response, RFC 7873, section 5.3. A refusal that
+        // led to a failed TCP retry already fails the query.
+        if received_over == Transport::Udp
+            && self.can_reconnect()
+            && !self.tcp_retry_started.load(Ordering::SeqCst)
+        {
             let this = Arc::clone(self);
             self.reconnect(Box::new(move |_| {
                 this.result.fail(error());
@@ -1308,6 +1312,33 @@ pub(crate) mod tests {
             tcp.request()
                 .handle_fallback_response(response(sent[0].xid, "example.com.", None));
             assert!(fixture.result.get().is_ok());
+        }
+
+        #[test]
+        fn cookie_refused_truncated() {
+            let fixture = Fixture::with_tcp(|session, socket| {
+                session.default_timeout = Some(Duration::from_secs(1));
+                socket.retry_on_timeout = true;
+            });
+            let (request, id) = fixture.execute();
+            let refused = |id, truncated| {
+                let mut refused =
+                    response(id, "example.com.", Some(with_cookie(&fixture))).into_message();
+                refused.rcode = ResponseCode::Badcookie;
+                refused.truncated = truncated;
+                InteractionCallbackResponse::new(refused, server(), None)
+            };
+            request.handle_response(refused(id, false), Transport::Udp);
+            let retry_id = fixture.channel.written()[1].xid;
+            let retry = fixture.client.manager.request(server(), retry_id).unwrap();
+            retry.handle_response(refused(retry_id, true), Transport::Udp);
+            fixture.client.connected(Err(io::Error::other("refused")));
+
+            // The failed TCP retry does not start another one, and the timeout is not needed to fail the query.
+            assert!(fixture.client.connects.lock().unwrap().is_empty());
+            assert!(fixture.result.is_done());
+            let error = fixture.result.get().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         }
 
         #[test]
