@@ -301,7 +301,7 @@ mod tests {
     use crate::errors::unknown_host_error::UnknownHostError;
     use crate::hooks::connection_listener::ConnectionListener;
     use crate::hooks::origin_provider::DefaultOriginProvider;
-    use crate::interactions::request::Transport;
+    use crate::interactions::request::SocketType;
     use crate::interactions::request::tests::{Fixture, response};
     use crate::utils::cache::global_cache_view::GlobalCacheView;
     use crate::utils::config::lookup_config::LookupConfig;
@@ -402,7 +402,7 @@ mod tests {
             .manager
             .request(server(), id)
             .unwrap()
-            .handle_response(response(id, name, None), Transport::Udp);
+            .handle_response(response(id, name, None), SocketType::Datagram);
     }
 
     struct Recorder(Arc<ArgumentCaptor<&'static str>>);
@@ -721,7 +721,7 @@ mod tests {
                 .manager
                 .request(server(), id)
                 .unwrap()
-                .handle_response(response(id, "example.com.", None), Transport::Udp);
+                .handle_response(response(id, "example.com.", None), SocketType::Datagram);
             assert_eq!(result.get().unwrap().message().xid, id);
         }
 

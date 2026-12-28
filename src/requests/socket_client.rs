@@ -18,7 +18,7 @@ use crate::entities::Message;
 use crate::handle::packet_buffer_handler::PacketBufferHandler;
 use crate::handle::socket_handler::SocketHandler;
 use crate::interactions::interaction_callback_response::InteractionCallbackResponse;
-use crate::interactions::request::{Channel, Client, OnConnected, Request, Transport};
+use crate::interactions::request::{Channel, Client, OnConnected, Request, SocketType};
 use crate::managers::connection_manager::ConnectionManager;
 use crate::utils::config::client_config::SessionConfig;
 use crate::utils::config::client_config::SocketConfig;
@@ -390,8 +390,8 @@ struct UdpChannel {
 }
 
 impl Channel for UdpChannel {
-    fn transport(&self) -> Transport {
-        Transport::Udp
+    fn socket_type(&self) -> SocketType {
+        SocketType::Datagram
     }
 
     fn write(&self, address: SocketAddr, id: u16, message: &Message) -> io::Result<()> {
@@ -494,8 +494,8 @@ struct TcpChannel {
 type Attached = Option<Arc<Request>>;
 
 impl Channel for TcpChannel {
-    fn transport(&self) -> Transport {
-        Transport::Tcp
+    fn socket_type(&self) -> SocketType {
+        SocketType::Stream
     }
 
     fn write(&self, _address: SocketAddr, id: u16, message: &Message) -> io::Result<()> {
