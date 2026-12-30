@@ -59,7 +59,8 @@ impl Default for LookupConfig {
 impl LookupConfig {
     /// Creates the [`LookupConfig`] of the system.
     ///
-    /// On Windows the name servers of the network adapters are used, on other systems `/etc/resolv.conf`. The
+    /// On Windows the name servers and suffixes of the network adapters and the search list of the registry are
+    /// used, on other systems `/etc/resolv.conf`. The
     /// search list of the `LOCALDOMAIN` environment variable and the options of `RES_OPTIONS` are applied. If no
     /// name server is found, public name servers are used.
     pub fn system() -> Self {
@@ -181,8 +182,14 @@ fn system_config() -> LookupConfig {
 
 #[cfg(windows)]
 fn system_config() -> LookupConfig {
+    let adapters = windows::adapters();
     LookupConfig {
-        origins: windows::origins(),
+        origins: windows::origins(&adapters),
+        search: windows::search(
+            windows::global_scopes(),
+            windows::primary_scope(),
+            &adapters,
+        ),
         ..LookupConfig::default()
     }
 }
@@ -190,18 +197,160 @@ fn system_config() -> LookupConfig {
 #[cfg(windows)]
 mod windows {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
-    use std::ptr;
-    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use std::{ptr, slice};
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_MORE_DATA, ERROR_SUCCESS};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
-        GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+        GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK,
+        IP_ADAPTER_ADDRESSES_LH,
     };
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
     };
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsDomain, GetComputerNameExW,
+    };
 
-    pub(super) fn origins() -> Vec<SocketAddr> {
+    /// A network adapter that is up and is not a loopback one.
+    pub(super) struct SocketOriginView {
+        origins: Vec<SocketAddr>,
+        ipv4_metric: u32,
+        ipv6_metric: u32,
+        /// The DNS suffix of the adapter, then its search suffixes.
+        scopes: Vec<String>,
+    }
+
+    /// The name servers of the adapters, the ones of the adapter with the lowest metric first.
+    pub(super) fn origins(adapters: &[SocketOriginView]) -> Vec<SocketAddr> {
+        let mut ranked: Vec<(u32, SocketAddr)> = adapters
+            .iter()
+            .flat_map(|adapter| {
+                adapter.origins.iter().map(|&server| {
+                    let metric = if server.is_ipv6() {
+                        adapter.ipv6_metric
+                    } else {
+                        adapter.ipv4_metric
+                    };
+                    (metric, server)
+                })
+            })
+            .collect();
+        // The sort is stable, so servers of the same metric keep the order of Windows.
+        ranked.sort_by_key(|&(metric, _)| metric);
+        let mut origins = Vec::new();
+        for (_, server) in ranked {
+            if !origins.contains(&server) {
+                origins.push(server);
+            }
+        }
+        origins
+    }
+
+    /// The search list of the registry, else the primary DNS suffix and the suffixes of the adapters.
+    pub(super) fn search(
+        list: Option<String>,
+        primary: Option<String>,
+        adapters: &[SocketOriginView],
+    ) -> Vec<String> {
+        let mut search = Vec::new();
+        for domain in list.iter().flat_map(|list| list.split(',')) {
+            add_domain(&mut search, domain);
+        }
+        if !search.is_empty() {
+            return search;
+        }
+        add_domain(&mut search, primary.as_deref().unwrap_or_default());
+        let mut adapters: Vec<&SocketOriginView> = adapters.iter().collect();
+        adapters.sort_by_key(|adapter| adapter.ipv4_metric.min(adapter.ipv6_metric));
+        for scope in adapters.iter().flat_map(|adapter| &adapter.scopes) {
+            add_domain(&mut search, scope);
+        }
+        search
+    }
+
+    fn add_domain(search: &mut Vec<String>, domain: &str) {
+        let domain = domain.trim();
+        if !domain.is_empty() && !search.iter().any(|known| known == domain) {
+            search.push(domain.to_owned());
+        }
+    }
+
+    /// The `SearchList` of the group policy, else the local one.
+    pub(super) fn global_scopes() -> Option<String> {
+        const KEYS: [&str; 2] = [
+            r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+            r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
+        ];
+        KEYS.iter().find_map(|key| read_label(key, "SearchList"))
+    }
+
+    fn read_label(key: &str, value: &str) -> Option<String> {
+        let (key, value) = (wide(key), wide(value));
+        // The value is read again up to three times if it grows between the calls.
+        for _ in 0..3 {
+            let mut size: u32 = 0;
+            // SAFETY: the key and the value end with a null character, a null buffer only asks for the size
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    key.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut size,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return None;
+            }
+            let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+            // SAFETY: the buffer is at least `size` bytes long
+            match unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    key.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    ptr::null_mut(),
+                    buffer.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            } {
+                ERROR_SUCCESS => return Some(read_string(&buffer)),
+                ERROR_MORE_DATA => continue,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The primary DNS suffix of the computer.
+    pub(super) fn primary_scope() -> Option<String> {
+        // A DNS name has at most 255 characters.
+        let mut buffer = [0u16; 256];
+        let mut size = buffer.len() as u32;
+        // SAFETY: the buffer holds `size` characters
+        let read =
+            unsafe { GetComputerNameExW(ComputerNameDnsDomain, buffer.as_mut_ptr(), &mut size) };
+        (read != 0).then(|| read_string(&buffer))
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    fn read_string(wide: &[u16]) -> String {
+        let end = wide
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(wide.len());
+        String::from_utf16_lossy(&wide[..end])
+    }
+
+    pub(super) fn adapters() -> Vec<SocketOriginView> {
         let flags = GAA_FLAG_SKIP_UNICAST
             | GAA_FLAG_SKIP_ANYCAST
             | GAA_FLAG_SKIP_MULTICAST
@@ -232,21 +381,44 @@ mod windows {
         Vec::new()
     }
 
-    unsafe fn collect(mut adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<SocketAddr> {
-        let mut origins = Vec::new();
+    unsafe fn collect(mut adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<SocketOriginView> {
+        let mut adapters = Vec::new();
         // SAFETY: the adapter is null or points to an entry of the list, which the caller keeps alive
         while let Some(current) = unsafe { adapter.as_ref() } {
-            if current.OperStatus == IfOperStatusUp {
-                // SAFETY: the adapter is an entry of the list, so are its servers
-                for address in unsafe { dns_servers_of(current) } {
-                    if !origins.contains(&address) {
-                        origins.push(address);
-                    }
-                }
+            if current.OperStatus == IfOperStatusUp && current.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                adapters.push(SocketOriginView {
+                    // SAFETY: the adapter is an entry of the list, so are its servers
+                    origins: unsafe { dns_servers_of(current) },
+                    ipv4_metric: current.Ipv4Metric,
+                    ipv6_metric: current.Ipv6Metric,
+                    // SAFETY: the adapter is an entry of the list, so are its suffixes
+                    scopes: unsafe { scopes_of(current) },
+                });
             }
             adapter = current.Next;
         }
-        origins
+        adapters
+    }
+
+    unsafe fn scopes_of(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Vec<String> {
+        let mut scopes = Vec::new();
+        let suffix = adapter.DnsSuffix;
+        if !suffix.is_null() {
+            // SAFETY: the suffix is a string that ends with a null character
+            let length = (0..)
+                .take_while(|&index| unsafe { *suffix.add(index) } != 0)
+                .count();
+            // SAFETY: the suffix has `length` characters before the null character
+            let units = unsafe { slice::from_raw_parts(suffix, length) };
+            scopes.push(String::from_utf16_lossy(units));
+        }
+        let mut entry = adapter.FirstDnsSuffix;
+        // SAFETY: the entry is null or points to an entry of the list of the adapter
+        while let Some(current) = unsafe { entry.as_ref() } {
+            scopes.push(read_string(&current.String));
+            entry = current.Next;
+        }
+        scopes
     }
 
     unsafe fn dns_servers_of(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Vec<SocketAddr> {
@@ -295,6 +467,78 @@ mod windows {
 
     fn is_placeholder(address: &SocketAddr) -> bool {
         matches!(address, SocketAddr::V6(address) if address.ip().segments()[0] & 0xffc0 == 0xfec0)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn adapter(origins: &[&str], metrics: (u32, u32), scopes: &[&str]) -> SocketOriginView {
+            SocketOriginView {
+                origins: origins
+                    .iter()
+                    .map(|origin| origin.parse().unwrap())
+                    .collect(),
+                ipv4_metric: metrics.0,
+                ipv6_metric: metrics.1,
+                scopes: scopes.iter().map(|&scope| scope.to_owned()).collect(),
+            }
+        }
+
+        #[test]
+        fn origins_by_metric() {
+            let adapters = [
+                adapter(&["192.0.2.1:53", "[2001:db8::1]:53"], (50, 5), &[]),
+                adapter(&["192.0.2.2:53", "192.0.2.3:53"], (10, 10), &[]),
+                adapter(&["192.0.2.2:53", "192.0.2.4:53"], (10, 10), &[]),
+            ];
+            let origins: Vec<String> = origins(&adapters).iter().map(ToString::to_string).collect();
+            assert_eq!(
+                origins,
+                [
+                    "[2001:db8::1]:53",
+                    "192.0.2.2:53",
+                    "192.0.2.3:53",
+                    "192.0.2.4:53",
+                    "192.0.2.1:53"
+                ]
+            );
+        }
+
+        #[test]
+        fn global_scopes_first() {
+            let adapters = [adapter(&[], (1, 1), &["corp.example"])];
+            let list = Some(" a.example, b.example,,a.example ".to_owned());
+            let primary = Some("primary.example".to_owned());
+            assert_eq!(search(list, primary, &adapters), ["a.example", "b.example"]);
+        }
+
+        #[test]
+        fn search_from_scopes() {
+            let adapters = [
+                adapter(&[], (20, 20), &["slow.example", "shared.example"]),
+                adapter(&[], (30, 5), &["fast.example", "shared.example"]),
+                adapter(&[], (1, 1), &[""]),
+            ];
+            let primary = Some("primary.example".to_owned());
+            assert_eq!(
+                search(Some(" , ".to_owned()), primary, &adapters),
+                [
+                    "primary.example",
+                    "fast.example",
+                    "shared.example",
+                    "slow.example"
+                ]
+            );
+            assert!(search(None, None, &[]).is_empty());
+        }
+
+        #[test]
+        fn system_lookup() {
+            let adapters = adapters();
+            origins(&adapters);
+            search(global_scopes(), primary_scope(), &adapters);
+        }
     }
 }
 
